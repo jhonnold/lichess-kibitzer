@@ -122,6 +122,27 @@ export interface SearchInfo {
   pass: number; // of the running Job
   nodes: number | null; // the main copy's nodes so far
   budget: number; // its node budget
+  deep?: true; // a deep search (shared/deep.ts deepSearchAt), not the live Queue's Job
+}
+
+/** One deep lane's search so far (the main copy: MultiPV 1; the multi copy: the Lines). Transient. */
+export interface DeepLane {
+  ply: number;
+  depth: number;
+  nps: number | null;
+  nodes: number | null;
+  budget: number;
+  startedAt: number; // ms epoch
+  lines: PvLine[];
+}
+
+/** The deep searches of the Board under deep analysis: each lane walks its plies on its own, so they can be on
+ *  different plies (null: that lane is not searching). Site-wide, transient. */
+export interface DeepSearch {
+  boardId: string;
+  engine: string;
+  main: DeepLane | null;
+  multi: DeepLane | null;
 }
 
 /** Queue as Viewers need it: current-tier Jobs in run order (position = index + 1), backfill count, the latest
