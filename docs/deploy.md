@@ -18,7 +18,9 @@ requirements_, kept outside this repo). This doc says what the app needs from th
   226 MB a Pass 2 pair, held under a 2048 MB pool (estimated; `kibitzer_engine_pool_mb`). A finished Job's pair stays
   as a spare for the next Job; none run when Idle. Two more, the deep pair (main MultiPV 1, multi MultiPV 5, about
   1.1 GB together), run while a deep analysis request is pending, alongside the live ones. At live load (a new
-  position about every 18 s) a few Jobs are paused at most.
+  position about every 18 s) a few Jobs are paused at most. A paused engine never reads its stdin, so it does not exit
+  when Node dies: the unit's `KillMode=mixed` (SIGKILL to the whole cgroup once the service stops) is what cleans
+  them up after a crash. Keep it.
 - **CPU**: one thread per copy, so up to 4 busy cores with deep analysis running (paused processes use none). Production: 6 vCPU, 4 GiB RAM.
 - **Outbound HTTPS** to `lichess.org` (broadcast API and PGN stream) and `explorer.lichess.org` (opening names, only
   for Boards whose PGN has no `Opening` tag).
