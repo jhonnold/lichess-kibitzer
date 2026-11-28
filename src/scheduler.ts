@@ -189,6 +189,15 @@ export class Scheduler {
     return { usedMb: this.usedMb, capMb: this.opts.poolMb ?? POOL_MB };
   }
 
+  /** Live processes per copy: the running and paused Jobs', and the spare. */
+  get processes(): Record<T.EngineRole, number> {
+    const n = { main: 0, multi: 0 };
+    for (const r of [...this.started.values(), ...this.stopping])
+      for (const role of ROLES) if (r.proc[role] && !r.proc[role].exited) n[role]++;
+    for (const role of ROLES) if (this.spare[role]) n[role]++;
+    return n;
+  }
+
   private get usedMb(): number {
     let mb = 0;
     for (const r of this.started.values()) mb += (r.proc.multi ? 2 : 1) * processMb(r.job.pass);

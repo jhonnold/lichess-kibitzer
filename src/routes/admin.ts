@@ -50,6 +50,9 @@ export interface AdminDeps {
     | 'deep'
     | 'deepLanes'
     | 'deepNodes'
+    | 'paused'
+    | 'pool'
+    | 'processes'
   >;
   site: Pick<Site, 'add' | 'remove' | 'status' | 'setPrimary'>;
   defaultEngine: EngineConfig; // shown (and used) while no config is saved
@@ -76,7 +79,7 @@ export interface AdminEventStatus {
 /** The site fields stay flat; `events` has one block per Event, in registration order. */
 export interface AdminStatus {
   engine: EngineConfig; // saved, else the default
-  engineRunning: boolean; // the main copy
+  engineRunning: boolean; // the main copy is up (no crash backoff pending)
   copies: Record<EngineRole, { state: EngineState; restarts: number }>;
   deepCopies: Record<EngineRole, { state: EngineState; restarts: number }>; // the deep pair
   timing: JobTiming[]; // per Pass (index = Pass)
@@ -85,7 +88,9 @@ export interface AdminStatus {
   running: Job | null; // carries its tourId
   queue: QueueView;
   passCounts: number[]; // waiting Jobs per Pass (index = Pass)
-  evictions: EvictedJob[]; // newest first
+  evictions: EvictedJob[]; // pauses and drops, newest first
+  paused: { job: Job; nodes: number | null; budget: number }[]; // paused Jobs, with their main copy's nodes so far
+  pool: { usedMb: number; capMb: number }; // estimated memory of the running and paused Jobs' processes
   tracked: number; // Tracked boards of every Event's Current Round
   primary: string | null;
   events: AdminEventStatus[];
@@ -299,7 +304,7 @@ export function adminRouter(deps: AdminDeps): Router {
     });
     const body: AdminStatus = {
       engine: state.settings.engine ?? defaultEngine,
-      engineRunning: scheduler.engine !== null,
+      engineRunning: scheduler.copyState('main') === 'up',
       copies: {
         main: { state: scheduler.copyState('main'), restarts: scheduler.copyRestarts('main') },
         multi: { state: scheduler.copyState('multi'), restarts: scheduler.copyRestarts('multi') },
@@ -315,6 +320,8 @@ export function adminRouter(deps: AdminDeps): Router {
       queue: state.queue,
       passCounts: scheduler.passCounts,
       evictions: scheduler.evictions,
+      paused: scheduler.paused,
+      pool: scheduler.pool,
       tracked: events.reduce((n, e) => n + (e.round?.boards.filter((b) => b.tracked).length ?? 0), 0),
       primary,
       events,

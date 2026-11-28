@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { createApp } from '../../src/app.js';
 import { httpDuration, httpRequests } from '../../src/metrics.js';
 import { SiteState } from '../../src/site-state.js';
-import type { EngineState } from '../../src/scheduler.js';
+import type { EngineState, Scheduler } from '../../src/scheduler.js';
 import type { EngineRole } from '../../shared/types.js';
 import { val } from '../helpers/metric.js';
 import { sse } from '../helpers/sse.js';
@@ -33,6 +33,9 @@ function setup(...pw: [string | undefined] | []) {
     copyRestarts: (role: EngineRole) => (role === 'main' ? 2 : 5),
     timing: [{ jobs: 0, provisional: 0, ms: null, depth: null }],
     passCounts: [2, 1],
+    paused: [{ job: { pass: 1 } }, { job: { pass: 1 } }] as unknown as Scheduler['paused'],
+    pool: { usedMb: 452, capMb: 2048 },
+    processes: { main: 3, multi: 2 },
   };
   const followStatus = { next: null, swapAt: null, polledAt: null as number | null, error: null };
   const polled: Record<string, number | null> = {}; // tourId -> polledAt; unset: followStatus
@@ -93,6 +96,11 @@ describe('GET /api/admin/metrics', () => {
       'kibitzer_viewers',
       'kibitzer_opening_lookups_total',
       'kibitzer_evictions_total',
+      'kibitzer_pauses_total',
+      'kibitzer_jobs_paused{pass="1"} 2',
+      'kibitzer_engine_processes{role="main"} 3',
+      'kibitzer_engine_pool_mb{kind="used"} 452',
+      'kibitzer_engine_pool_mb{kind="cap"} 2048',
       'kibitzer_build_info{rev="',
       'kibitzer_engine_state{role="main",state="up"}',
       'kibitzer_jobs_total',
