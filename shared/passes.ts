@@ -10,6 +10,11 @@ export type PassNodes = readonly [number, number, number];
 export const PASS_NODES: PassNodes = [1_000_000, 10_000_000, 100_000_000];
 export const PASS_HASH_MB: readonly [number, number, number] = [8, 64, 512];
 
+/** Deep analysis (its own queue and engines, search-budgets ADR 0002): node budget per ply on each copy, and Hash
+ *  (MB). A deep eval records DEEP_NODES as its nodes. */
+export const DEEP_NODES = 100_000_000;
+export const DEEP_HASH_MB = 512;
+
 /** How far an eval searched, in nodes. An eval recorded before node budgets has only its time: 1 ms counts as 1000
  *  nodes, so the old default Passes (1 s, 10 s, 100 s) map onto the budgets. */
 export const nodesOf = (e: Eval): number => e.nodes ?? (e.ms ?? 0) * 1000;

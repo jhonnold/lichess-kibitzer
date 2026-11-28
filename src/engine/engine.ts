@@ -155,6 +155,15 @@ export class Engine extends EventEmitter<Events> {
     });
   }
 
+  /** SIGKILLs the process at once, mid-search too (no `quit`). Resolves once it has exited. */
+  kill(): Promise<void> {
+    if (this.hasExited) return Promise.resolve();
+    return new Promise<void>((resolve) => {
+      this.proc.once('exit', () => resolve());
+      this.proc.kill('SIGKILL');
+    });
+  }
+
   private enqueue<T>(task: () => Promise<T>): Promise<T> {
     const p = this.queue.then(() => {
       if (this.hasExited) throw new Error('engine exited');

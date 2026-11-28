@@ -177,6 +177,19 @@ describe('Engine', () => {
     expect(await exit).toEqual([null, 'SIGKILL']);
   });
 
+  it('kill SIGKILLs at once, mid-search, and rejects the search', async () => {
+    const e = await start(['--ignore-quit']);
+    const exit = once(e, 'exit');
+    const search = e.search([], 'infinite');
+    await delay(20);
+    await e.kill();
+    expect(e.exited).toBe(true);
+    expect(await exit).toEqual([null, 'SIGKILL']);
+    await expect(search).rejects.toThrow(/engine exited/);
+    expect(readLog()).not.toContain('quit');
+    await e.kill(); // already gone: resolves
+  });
+
   it('rejects pending work when the engine crashes mid-search', async () => {
     const e = await start(['--exit-on-go']);
     const exit = once(e, 'exit');
