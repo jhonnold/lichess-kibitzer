@@ -1113,6 +1113,7 @@ describe('Scheduler pause and resume', () => {
     expect(procs.length).toBeGreaterThanOrEqual(2); // ply 1's pair (ply 0's too, paused when the first move came)
     expect(procs.every((e) => e.paused)).toBe(true);
     expect(queued('g1', 1)).toMatchObject({ tier: 'backfill', started: true });
+    expect(sched.paused.find((p) => p.job.ply === 1)?.job.tier).toBe('backfill'); // as queued, not as started
     return procs;
   }
 

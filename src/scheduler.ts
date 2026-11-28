@@ -164,7 +164,11 @@ export class Scheduler {
   get paused(): { job: Job; nodes: number | null; budget: number }[] {
     return [...this.started.values()]
       .filter((r) => r !== this.run)
-      .map((r) => ({ job: { ...r.job }, nodes: r.main.nodes, budget: r.budget }));
+      .map((r) => ({
+        job: this.queue.get(r.job.boardId, r.job.ply) ?? { ...r.job }, // as queued: its tier may have changed
+        nodes: r.main.nodes,
+        budget: r.budget,
+      }));
   }
 
   /** Up unless that copy's last process crashed (a relaunch backoff is pending) or could not be launched; Jobs run only
