@@ -4,7 +4,11 @@ import { basename } from 'node:path';
 import { createInterface, type Interface } from 'node:readline';
 import { parseLine, type UciInfo, type UciOption } from './uci-parser.js';
 
-export type SearchLimit = 'infinite' | { movetime: number };
+export type SearchLimit = 'infinite' | { movetime: number } | { nodes: number };
+export interface SearchOptions {
+  hashMb?: number; // sent as `setoption name Hash` before the search, only when it differs from the current size
+  newGame?: boolean; // `ucinewgame` + `isready` before the search: no hash or history from earlier searches
+}
 export interface SearchResult {
   bestmove: string;
   info?: UciInfo; // last unbounded multipv-1 info (v1 Kibitzer reads it)
@@ -36,6 +40,7 @@ export class Engine extends EventEmitter<Events> {
   private stopGen = 0;
   private lastSearch?: Promise<SearchResult>;
   private hasExited = false;
+  private hashMb?: number; // the last Hash sent
 
   private constructor(
     private readonly proc: ChildProcess,
@@ -94,33 +99,35 @@ export class Engine extends EventEmitter<Events> {
 
   /** Queued. No value sends a button-style option. */
   setOption(name: string, value?: string | number | boolean): void {
+    if (name === 'Hash' && value !== undefined) this.hashMb = Number(value);
     const cmd = value === undefined ? `setoption name ${name}` : `setoption name ${name} value ${value}`;
     void this.enqueue(async () => this.send(cmd));
   }
 
   /** Queued. Resolves on `readyok`. */
   isReady(): Promise<void> {
-    return this.enqueue(
-      () =>
-        new Promise<void>((resolve, reject) => {
-          this.readyWaiters.push({ resolve, reject });
-          this.send('isready');
-        }),
-    );
+    return this.enqueue(() => this.ready());
   }
 
   /** Queued. Resolves on `bestmove`. A later `stop()` also stops this search, running or still queued. */
-  search(moves: string[], limit: SearchLimit): Promise<SearchResult> {
+  search(moves: string[], limit: SearchLimit, opts: SearchOptions = {}): Promise<SearchResult> {
     const gen = this.stopGen;
-    const p = this.enqueue(
-      () =>
-        new Promise<SearchResult>((resolve, reject) => {
-          this.active = { resolve, reject, lines: new Map(), stopSent: false };
-          this.send(moves.length ? `position startpos moves ${moves.join(' ')}` : 'position startpos');
-          this.send(limit === 'infinite' ? 'go infinite' : `go movetime ${limit.movetime}`);
-          if (this.stopGen !== gen) this.sendStop();
-        }),
-    );
+    const p = this.enqueue(async () => {
+      if (opts.hashMb !== undefined && opts.hashMb !== this.hashMb) {
+        this.hashMb = opts.hashMb;
+        this.send(`setoption name Hash value ${opts.hashMb}`);
+      }
+      if (opts.newGame) {
+        this.send('ucinewgame');
+        await this.ready();
+      }
+      return new Promise<SearchResult>((resolve, reject) => {
+        this.active = { resolve, reject, lines: new Map(), stopSent: false };
+        this.send(moves.length ? `position startpos moves ${moves.join(' ')}` : 'position startpos');
+        this.send(goCommand(limit));
+        if (this.stopGen !== gen) this.sendStop();
+      });
+    });
     this.lastSearch = p;
     p.finally(() => {
       if (this.lastSearch === p) this.lastSearch = undefined;
@@ -156,6 +163,13 @@ export class Engine extends EventEmitter<Events> {
     this.queue = p.catch(noop);
     p.catch(noop);
     return p;
+  }
+
+  private ready(): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      this.readyWaiters.push({ resolve, reject });
+      this.send('isready');
+    });
   }
 
   private send(cmd: string): void {
@@ -195,6 +209,11 @@ export class Engine extends EventEmitter<Events> {
     for (const w of this.readyWaiters.splice(0)) w.reject(err);
     this.emit('exit', code, signal);
   };
+}
+
+function goCommand(limit: SearchLimit): string {
+  if (limit === 'infinite') return 'go infinite';
+  return 'nodes' in limit ? `go nodes ${limit.nodes}` : `go movetime ${limit.movetime}`;
 }
 
 export async function probeEngine(

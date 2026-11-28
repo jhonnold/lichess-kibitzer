@@ -88,6 +88,39 @@ describe('Engine', () => {
     inOrder(readLog(), ['position startpos']);
   });
 
+  it('runs a node search, after a Hash change and ucinewgame', async () => {
+    const e = await start(['--nps', '100']);
+    e.setOption('Hash', 8);
+    const r = await e.search([], { nodes: 1000 }, { hashMb: 8, newGame: true });
+    expect(r.info).toEqual(expect.objectContaining({ depth: 3, nodes: 1150 }));
+    await e.search(['e2e4'], { nodes: 1000 }, { hashMb: 64, newGame: true });
+    const log = readLog();
+    expect(log.filter((l) => l.startsWith('setoption name Hash'))).toEqual([
+      'setoption name Hash value 8',
+      'setoption name Hash value 64',
+    ]);
+    inOrder(log, [
+      'ucinewgame',
+      'isready',
+      'position startpos',
+      'go nodes 1000',
+      'setoption name Hash value 64',
+      'ucinewgame',
+      'isready',
+      'position startpos moves e2e4',
+      'go nodes 1000',
+    ]);
+  });
+
+  it('a stopped node search ends before its budget', async () => {
+    const e = await start();
+    const p = e.search([], { nodes: 1e9 });
+    await delay(50);
+    const r = await e.stop();
+    expect(await p).toEqual(r);
+    expect(r?.info).toEqual(expect.objectContaining({ depth: 3, nodes: 3000 }));
+  });
+
   it('resolves an infinite search only when stopped', async () => {
     const e = await start();
     expect(await e.stop()).toBeUndefined();

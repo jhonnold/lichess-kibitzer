@@ -3,6 +3,8 @@
 // --ply-score (cp = 100 * plies + 10 * depth - multipv, so 29 at depth 3 / multipv 1 from the start),
 // --legal-pv (line k = the k-th legal move + the first legal reply; cp = 10 * depth + [40, 30, -20, -100, -300][k - 1]
 // from the side to move, so 70/60/10/-70/-270 at depth 3; overrides --ply-score), --offset <cp> (added to every score).
+// --nps <nodes per ms> (default 1000): `go nodes N` finishes after N / nps ms with its depth-3 lines again at 1.15 N nodes,
+// --early (`go nodes N` finishes at once after depth 3, below the budget, as on a mate).
 // bestmove = the first move of the last multipv 1 line (e2e4 before any).
 import { appendFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
@@ -20,10 +22,12 @@ let multipv = 1;
 let moves = ''; // space-joined UCI moves of the last `position`
 let pending = null; // { timer } while searching
 let best = 'e2e4';
+const nps = argv.includes('--nps') ? Number(argv[argv.indexOf('--nps') + 1]) : 1000;
 const offset = argv.includes('--offset') ? Number(argv[argv.indexOf('--offset') + 1]) : 0;
 
 const finish = () => {
   if (!pending) return;
+  pending.last?.();
   clearTimeout(pending.timer);
   pending = null;
   log(`> bestmove ${best}`);
@@ -38,6 +42,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     out('option name Threads type spin default 1 min 1 max 512');
     out('option name Hash type spin default 16 min 1 max 33554432');
     out('option name MultiPV type spin default 1 min 1 max 256');
+    out('option name SoftNodes type check default false');
     out('option name Clear Hash type button');
     if (!flag('--no-uciok')) out('uciok');
   } else if (cmd === 'isready') {
@@ -58,7 +63,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
       legal = chess.moves({ verbose: true });
     }
     const lan = (m) => m.from + m.to + (m.promotion ?? '');
-    for (let d = 1; d <= 3; d++)
+    const depth = (d, nodes) => {
       for (let k = 1; k <= multipv; k++) {
         let score = base + 10 * d - k;
         let pv = 'e2e4 e7e5';
@@ -73,13 +78,24 @@ createInterface({ input: process.stdin }).on('line', (line) => {
         score += offset;
         if (k === 1) best = pv.split(' ')[0];
         out(
-          `info depth ${d} seldepth ${d + 2} multipv ${k} score cp ${score} nodes ${1000 * d} nps 100000 time ${d} pv ${pv}`,
+          `info depth ${d} seldepth ${d + 2} multipv ${k} score cp ${score} nodes ${nodes} nps 100000 time ${d} pv ${pv}`,
         );
       }
+    };
+    for (let d = 1; d <= 3; d++) depth(d, 1000 * d);
     out('info depth 4 multipv 1 score cp 99 lowerbound nodes 4000 nps 100000 time 4 pv e2e4');
+    if (rest[0] === 'nodes') {
+      const n = Number(rest[1]);
+      pending = {};
+      if (flag('--early')) return void finish();
+      pending.last = () => depth(3, Math.round(1.15 * n)); // its depth again, at the soft limit
+      pending.timer = setTimeout(finish, n / nps);
+      return;
+    }
     const mt = rest[0] === 'movetime' ? Number(rest[1]) : null;
     pending = { timer: mt === null ? undefined : setTimeout(finish, mt) };
   } else if (cmd === 'stop') {
+    if (pending) pending.last = undefined; // a stop ends it before its last depth
     finish();
   } else if (cmd === 'quit' && !flag('--ignore-quit')) {
     process.exit(0);
