@@ -12,10 +12,11 @@ requirements_, kept outside this repo). This doc says what the app needs from th
 - **Berserk** with the `SoftNodes` option (its `uci` output lists it): the Passes are `go nodes` budgets tuned to
   the build `1d2354d` (net `berserk-6fd12bbd95c8.nn`). Another engine, or a much changed Berserk, means re-measuring
   them.
-- **Memory** per copy: about 49 MB plus the running Pass's Hash (8 MB Pass 1, 64 MB Pass 2, 512 MB deep analysis),
-  plus Node's own footprint (sizing is homelab's). Two
-  copies of the engine run while any Event's Round is followed (main MultiPV 1, Lines MultiPV N; shared by all Events), none when Idle (no Event registered); CPU is both
-  copies' Threads.
+- **Memory** per copy: about 49 MB plus its Hash (live: 8 MB Pass 1, 64 MB Pass 2; deep analysis: 512 MB), plus Node's
+  own footprint (sizing is homelab's). Two live copies run while any Event's Round is followed (main MultiPV 1, Lines
+  MultiPV N; shared by all Events), none when Idle. Two more, the deep pair (main MultiPV 1, multi MultiPV 5, about
+  1.1 GB together), run while a deep analysis request is pending, alongside the live pair.
+- **CPU**: one thread per copy, so up to 4 busy cores with deep analysis running. Production: 6 vCPU, 4 GiB RAM.
 - **Outbound HTTPS** to `lichess.org` (broadcast API and PGN stream) and `explorer.lichess.org` (opening names, only
   for Boards whose PGN has no `Opening` tag).
 - **Inbound** TCP on `PORT` (default 8080) from the reverse proxy only. The app binds all interfaces.
@@ -93,19 +94,20 @@ analysis.ccrl.live {
 the Admin cookie; with no `ADMIN_PASSWORD` it always answers 401.
 
 - `kibitzer_queue_depth{tier}`: Pass 0 Jobs waiting, `current` and `backfill`. `kibitzer_queue_pass_depth{pass}`: Jobs
-  waiting per Pass (`0`, `1`, `2`), deepening Jobs included
+  waiting per Pass (`0`, `1`), deepening Jobs included
 - `kibitzer_dead_letter_queue_size`: Jobs in the Dead-letter queue (every Event's)
 - `kibitzer_deep_plies_left`: plies still to search over every deep analysis request (the `pass="2"` series of the Job
-  metrics are deep Jobs)
-- `kibitzer_engine_state{role,state}`: per engine copy (`role` `main` or `multi`), 1 for the current state (`up`,
-  `restarting`, or `idle` with no Round and no deep request), 0 for the others. `kibitzer_engine_up{role}`: 1 while up (0 both while
+  metrics are deep plies, one per ply written)
+- `kibitzer_engine_state{role,state}`: per engine copy (`role` `main` or `multi` for the live pair, `deep_main` or
+  `deep_multi` for the deep pair), 1 for the current state (`up`, `restarting`, or `idle`: live pair with no Round,
+  deep pair with no deep request), 0 for the others. `kibitzer_engine_up{role}`: 1 while up (0 both while
   restarting and when idle); `kibitzer_engine_restarts_total{role}`: restarts since boot
 - `kibitzer_jobs_total{tier,pass,outcome}`: one outcome per Job run. `recorded` (an Eval, evicted Provisional ones
   included), `empty` (the search gave no scored line), `discarded` (a stopped deepening Job that got no deeper than
-  the eval it would replace; a deep Job evicted, or its eval refused as stale), `dropped` (a Round swap, an untrack
-  or a stop; a deep Job also when its request no longer wants it, or given up after its last crash),
-  `interrupted` (engine restart; a deep Job also when halted and requeued), `crashed` (the engine died; requeued) or
-  `dead_lettered` (its last crash; never a deep Job). Deep analysis Jobs are `tier="backfill"`, `pass="2"`
+  the eval it would replace; a deep ply's eval refused as stale, then searched again), `dropped` (a Round swap, an
+  untrack or a stop; a deep ply also when it is gone or given up after its last crash), `interrupted` (engine
+  restart), `crashed` (the engine died; requeued; for a deep ply, per lane) or `dead_lettered` (its last crash; never a
+  deep ply). Deep analysis plies are `tier="backfill"`, `pass="2"`
 - `kibitzer_job_duration_seconds`, `kibitzer_job_depth` and `kibitzer_job_nps` (histograms, `tier`, `pass` and
   `kind` labels; depth and nps also `role`): Jobs that recorded an Eval; `kind` is `complete` when it ran its full
   time; nps is the copy's last report
@@ -119,7 +121,7 @@ the Admin cookie; with no `ADMIN_PASSWORD` it always answers 401.
 - Deprecated, to be removed: `kibitzer_lichess_rate_limited_total{source}` (`stream` or `api`) and
   `kibitzer_opening_lookups_total`; use `kibitzer_lichess_requests_total` and the reconnect `reason`
 - `kibitzer_evictions_total{reason}`: running Jobs stopped early (`stale`, `live`, `backfill`, `upgrade`: a
-  deepening Job gave way to a lower Pass, an Event went live during a deep Job, or its Pass was turned off)
+  deepening Job gave way to a lower Pass, or its Pass was turned off). Deep analysis is never evicted
 - `kibitzer_following`: the number of registered Events. `kibitzer_follower_polls_total{event,outcome}`: Event polls
   (every 60 s) per Event (its tourId), `ok` or `error` (the Event fetch or the Round swap failed); series of removed
   Events stay. `kibitzer_follower_last_success_timestamp_seconds{event}`: when that Event was last fetched, no sample

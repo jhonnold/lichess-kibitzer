@@ -139,6 +139,8 @@ None.
 
 - Later, node budgets replaced the Pass times ([search-passes.md](./search-passes.md), As built): a deep Job is
   `go nodes 100000000` on Hash 512 MB, and Pass 3 is on or off, not a time. The `ms` rules below now read `nodes`.
+- Later still, deep analysis left the Queue ([deep-queue.md](./deep-queue.md)): its own engine pair, finished Boards
+  only, last ply first, alongside live analysis. Pass 3, `deepHeld` and the "only while no Event is live" gate are gone.
 
 How the stack differs from the plan above (source: the layer reports and reviews).
 

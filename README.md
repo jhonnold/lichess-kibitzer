@@ -6,7 +6,8 @@ Round, Tracks the top N Boards of each Round, and one UCI engine (default Berser
 engine arrows, move marks, accuracy and the opening name, streamed over SSE. A Cursor steps through the game and
 branches into own moves; an overview shows every Board, Tracked ones first. Adding an Event imports its past Rounds
 (every Board, no analysis) into the Archive, where finished Rounds stay. An Admin can ask for deep analysis of any
-Board, live or archived: one long search per position, run only while no Event is live.
+finished Board, current or archived: a 100M-node search of every position, last one first, on its own pair of engine
+processes, alongside live analysis.
 
 ## Viewer URLs
 
@@ -63,5 +64,5 @@ your shell or pass them inline.
 
 - [Deploying](./docs/deploy.md) — systemd unit, environment, Caddy, updates
 - [AGENTS.md](./AGENTS.md) — commands, conventions, code map
-- [Plan](./docs/plans/live-analysis.md), [v2 plan](./docs/plans/v2.md), [multi-Event plan](./docs/plans/multi-event.md), [search Passes plan](./docs/plans/search-passes.md), [deep analysis plan](./docs/plans/deep-analysis.md) (each with an *As built* section)
+- [Plan](./docs/plans/live-analysis.md), [v2 plan](./docs/plans/v2.md), [multi-Event plan](./docs/plans/multi-event.md), [search Passes plan](./docs/plans/search-passes.md), [deep analysis plan](./docs/plans/deep-analysis.md), [deep queue plan](./docs/plans/deep-queue.md) (each with an *As built* section)
 - [Default job time and Passes](./docs/jobtime.md)

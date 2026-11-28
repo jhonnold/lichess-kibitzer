@@ -144,3 +144,19 @@ Host is already 6 vCPU. RAM stays 4 GiB. No code needs to change for the host; i
 - Archived Boards with result `*` (unfinished, frozen): allowed, as assumed? Only Current-Round `*` Boards are refused.
 - Resume with nothing left: 409 (assumed), or treat it as restart?
 - Order between requests stays FIFO (ADR assumption).
+
+## As built
+
+How the stack differs from the plan above.
+
+- `Scheduler` owns the `DeepScheduler` and passes `requestDeep`, `cancelDeep`, `deep`, `deepLanes`, `setEngine`, `resume` and `stop` through to it. The routes and boot wiring are unchanged; nothing is injected at boot. Tests give the deep pair its own launcher (`deepLaunch`) and budget (`deepNodes`).
+- Shared code moved: `toEval`/`toLine` to `src/pv.ts`, the per-copy restart state to `src/engine-copy.ts`.
+- `deepSearched` and `deepPlies` take the deep budget (default `DEEP_NODES`), so tests can run small ones. The Viewer always uses the default. The demo runs the deep pair at the real 100M budget on a faster fake engine (about 3 s a ply), so the Viewer's Resume and Restart buttons behave as in production.
+- The Admin status has `deepCopies` (state and restarts per deep copy) and `deepLanes` (the ply each lane searches).
+- Deep tests stay in `test/scheduler.test.ts` (they share its harness). The pure helpers are in `test/deep.test.ts`.
+- When the main lane is ahead, the Viewer shows on a ply only the multi lane's Lines until that ply's eval is written.
+
+Known gaps:
+
+- If the deep multi copy cannot launch at all, the run waits for it: main halves stay held, with launch backoff up to 60 s.
+- Only one request runs at a time, and both lanes wait for each other at the end of a Board.
