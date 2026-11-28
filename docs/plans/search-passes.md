@@ -81,6 +81,7 @@ Naming: in code, `pass` is 0-based; the UI shows Pass 1-3. `Tier` (`current` | `
   - The multi copy finishes its own budget: a Job ends when both copies have. An eviction after the main copy ended
     only cuts the Lines short.
   - The live slice is gone: a Pass 1 search is short, so a running live Job is never evicted for another one.
+  - Later superseded: a Job that gives way is paused, not evicted ([pause-resume plan](./pause-resume.md)).
   - State file version 6: Pass times become on/off, per-copy Threads/Hash are dropped.
 
 - No `rebuild()`: `setPasses` uses `Queue.repass`, so a Pass change keeps the waiting order.

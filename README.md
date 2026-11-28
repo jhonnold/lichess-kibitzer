@@ -2,7 +2,8 @@
 
 Full-screen live engine analysis of a Lichess broadcast. An Admin registers one or more Events (the first is the Primary Event); the app follows each Round by
 Round, Tracks the top N Boards of each Round, and one UCI engine (default Berserk) works through a Queue of Jobs
-(newest positions first, Backfill for the rest). Viewers get ticking clocks, eval bar and graph, MultiPV lines with
+(newest positions first, Backfill for the rest). Each started Job has its own engine processes, so a Job that gives way
+to a newer position is paused, not thrown away, and resumed later. Viewers get ticking clocks, eval bar and graph, MultiPV lines with
 engine arrows, move marks, accuracy and the opening name, streamed over SSE. A Cursor steps through the game and
 branches into own moves; an overview shows every Board, Tracked ones first. Adding an Event imports its past Rounds
 (every Board, no analysis) into the Archive, where finished Rounds stay. An Admin can ask for deep analysis of any
@@ -64,5 +65,5 @@ your shell or pass them inline.
 
 - [Deploying](./docs/deploy.md) — systemd unit, environment, Caddy, updates
 - [AGENTS.md](./AGENTS.md) — commands, conventions, code map
-- [Plan](./docs/plans/live-analysis.md), [v2 plan](./docs/plans/v2.md), [multi-Event plan](./docs/plans/multi-event.md), [search Passes plan](./docs/plans/search-passes.md), [deep analysis plan](./docs/plans/deep-analysis.md), [deep queue plan](./docs/plans/deep-queue.md) (each with an *As built* section)
+- [Plan](./docs/plans/live-analysis.md), [v2 plan](./docs/plans/v2.md), [multi-Event plan](./docs/plans/multi-event.md), [search Passes plan](./docs/plans/search-passes.md), [deep analysis plan](./docs/plans/deep-analysis.md), [deep queue plan](./docs/plans/deep-queue.md), [pause-resume plan](./docs/plans/pause-resume.md) (each with an *As built* section)
 - [Default job time and Passes](./docs/jobtime.md)
