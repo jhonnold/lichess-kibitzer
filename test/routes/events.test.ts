@@ -4,7 +4,7 @@ import type { AddressInfo } from 'node:net';
 import express from 'express';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { applyEvent } from '../../shared/live.js';
-import type { Eval, SearchInfo, Snapshot, SseEvent } from '../../shared/types.js';
+import type { DeepSearch, Eval, SearchInfo, Snapshot, SseEvent } from '../../shared/types.js';
 import { viewers } from '../../src/metrics.js';
 import type { RoundState } from '../../src/round-state.js';
 import { SiteState } from '../../src/site-state.js';
@@ -79,6 +79,29 @@ describe('GET /api/events', () => {
     expect(types.filter((t) => t === 'search').length).toBeLessThanOrEqual(4); // 20 sent
     expect(c.events[types.indexOf('ply') - 1]).toEqual({ type: 'search', search: search(10) }); // flushed before ply
     await vi.waitFor(() => expect(c.frames).toContain(': hb'));
+    await c.close();
+  });
+
+  it('coalesces deep-search on its own (latest wins), interleaved with search, on every stream', async () => {
+    const c = await sse(url);
+    state.startRound(round, null);
+    const deep = (d: number): DeepSearch => ({
+      boardId: 'z',
+      engine: 'E',
+      main: { ply: 4, depth: d, nps: null, nodes: null, budget: 100, startedAt: 0, lines: [] },
+      multi: null,
+    });
+    for (let d = 1; d <= 20; d++) {
+      site.setDeepSearch(deep(d));
+      site.setSearch(search(d), 't');
+    }
+    await vi.waitFor(() => {
+      expect(c.events.findLast((e) => e.type === 'deep-search')).toEqual({ type: 'deep-search', deep: deep(20) });
+      expect(c.events.findLast((e) => e.type === 'search')).toEqual({ type: 'search', search: search(20) });
+    });
+    expect(c.events.filter((e) => e.type === 'deep-search').length).toBeLessThanOrEqual(4); // 20 sent
+    site.setDeepSearch(null);
+    await vi.waitFor(() => expect(c.events.at(-1)).toEqual({ type: 'deep-search', deep: null }));
     await c.close();
   });
 

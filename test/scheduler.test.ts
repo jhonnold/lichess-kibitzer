@@ -1385,6 +1385,35 @@ describe('Scheduler deep analysis', () => {
     expect(await fileMs('T1', 'R1', 'g1')).toEqual([20, 20, 20, 20]);
   });
 
+  it('runs requests one Board at a time, oldest first: each lane starts the next Board with ucinewgame', async () => {
+    await store.saveRound(round('T1', 'R0', [board('z1', E4), board('z2', D4, { board: 2 })]));
+    setup({ store, passesMs: [5, 10], deepMultiArgs: ['--nps', '200'] }); // multi: 100 ms a ply
+    expect(await sched.requestDeep('T1', 'R0', 'z1')).toBe('ok');
+    expect(await sched.requestDeep('T1', 'R0', 'z2')).toBe('ok');
+    await settled();
+    const D4_LAST_FIRST = LAST_FIRST.map((l) =>
+      l.replace('e2e4 e7e5 g1f3', 'd2d4 d7d5 c2c4').replace('e2e4 e7e5', 'd2d4 d7d5').replace('e2e4', 'd2d4'),
+    );
+    for (const file of [deepLog, deepMultiLog]) {
+      const log = readLog(file).filter((l) => l === 'ucinewgame' || l.startsWith('position '));
+      expect(log).toEqual(['ucinewgame', ...LAST_FIRST, 'ucinewgame', ...D4_LAST_FIRST]); // the main lane waited for z1
+    }
+  });
+
+  it('drops a restored request for a Board still being played (saved before deep analysis took finished games only)', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const r1 = round('T1', 'R1', [board('g1', E4, { tracked: true, result: '*' })]);
+    const init = {
+      ...persisted([]),
+      events: [{ event: EVENT_T1, topN: 1, current: { tourId: 'T1', roundId: 'R1' }, dead: [] }],
+      deep: [{ tourId: 'T1', roundId: 'R1', boardId: 'g1', board: 1, at: 1, left: [0, 1, 2, 3], total: 4 }],
+    };
+    setup({ store, passesMs: [5, 10], init: { state: init, rounds: new Map([['T1', r1]]) } });
+    await sched.resume();
+    expect(sched.deep).toEqual([]);
+    expect(sched.copyState('deep_main')).toBeNull();
+  });
+
   it('a repeat request replaces the old one', async () => {
     await store.saveRound(round('T1', 'R0', [board('z1', E4)]));
     setup({ store, passesMs: [5, 10, null], deepMultiArgs: ['--nps', '100'] });

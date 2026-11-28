@@ -49,6 +49,7 @@ export interface AdminDeps {
     | 'cancelDeep'
     | 'deep'
     | 'deepLanes'
+    | 'deepNodes'
   >;
   site: Pick<Site, 'add' | 'remove' | 'status' | 'setPrimary'>;
   defaultEngine: EngineConfig; // shown (and used) while no config is saved
@@ -90,6 +91,7 @@ export interface AdminStatus {
   events: AdminEventStatus[];
   deep: DeepProgress[]; // deep analysis requests, oldest first; the first one runs
   deepLanes: DeepLanes; // the ply each deep lane searches (null: none)
+  deepNodes: number; // deep analysis node budget per ply
 }
 
 const isObj = (x: unknown): x is Record<string, unknown> => typeof x === 'object' && x !== null;
@@ -318,6 +320,7 @@ export function adminRouter(deps: AdminDeps): Router {
       events,
       deep: scheduler.deep,
       deepLanes: scheduler.deepLanes,
+      deepNodes: scheduler.deepNodes,
     };
     res.json(body);
   });

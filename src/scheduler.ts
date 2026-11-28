@@ -165,6 +165,11 @@ export class Scheduler {
     return this.deepPool.progress;
   }
 
+  /** Deep analysis node budget per ply. */
+  get deepNodes(): number {
+    return this.deepPool.nodes;
+  }
+
   /** The ply each deep lane searches now. */
   get deepLanes(): DeepLanes {
     return this.deepPool.lanes;

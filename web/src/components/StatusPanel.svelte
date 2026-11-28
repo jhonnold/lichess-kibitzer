@@ -47,6 +47,7 @@
     return san ? ` (${formatLine(d.ply - 1, [san])})` : '';
   };
   const sec = (ms: number) => (ms / 1000).toFixed(1);
+  const DEEP_TIMING = 2; // Scheduler.timing: deep analysis plies after the two live Passes
   const timings = $derived(status.timing.map((t, k) => ({ t, k })).filter(({ t }) => t.jobs + t.provisional > 0));
   const elapsed = $derived(search ? now - search.startedAt : null);
   const budget = $derived(status.running ? (status.passNodes[status.running.pass] ?? null) : null);
@@ -157,14 +158,15 @@
   <h2>Timing</h2>
   {#each timings as { t, k } (k)}
     <p>
-      Pass {k + 1}
+      {k === DEEP_TIMING ? 'Deep analysis' : `Pass ${k + 1}`}
       {#if t.ms && t.depth}
         · time p50 <b>{sec(t.ms.p50)} s</b> · p95 <b>{sec(t.ms.p95)} s</b> · depth p50 <b>{t.depth.p50}</b> · p95
         <b>{t.depth.p95}</b>
       {/if}
     </p>
     <p class="muted">
-      Budget {formatNodes(status.passNodes[k] ?? 0)} nodes · over {t.jobs} Jobs ({t.provisional} stopped early)
+      Budget {formatNodes(k === DEEP_TIMING ? status.deepNodes : (status.passNodes[k] ?? 0))} nodes · over {t.jobs}
+      {k === DEEP_TIMING ? 'plies' : `Jobs (${t.provisional} stopped early)`}
     </p>
   {:else}
     <p>No Jobs yet</p>

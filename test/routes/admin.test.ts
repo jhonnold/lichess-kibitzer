@@ -54,6 +54,7 @@ function setup(adminPassword = 'pw') {
     cancelDeep: vi.fn(async (boardId: string) => boardId === 'gameDeep'),
     deep: [] as DeepProgress[],
     deepLanes: { main: null, multi: null } as DeepLanes,
+    deepNodes: 1e8,
   };
   const status: FollowStatus = { next: null, swapAt: null, polledAt: 5, error: null };
   const other: FollowStatus = { ...status, polledAt: 9 };
@@ -382,6 +383,7 @@ describe('admin routes', () => {
       events: [],
       deep: [],
       deepLanes: { main: null, multi: null },
+      deepNodes: 1e8,
     };
     expect((await agent.get('/api/admin/status')).body).toEqual(idle);
     const t = state.addEvent({ tourId: 't', name: 'Event', link: 'ok' }, 2);

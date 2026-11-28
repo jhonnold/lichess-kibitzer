@@ -167,8 +167,9 @@ export class DeepScheduler {
           console.error(`deep: ${req.boardId}:`, err);
           return undefined;
         });
-        if (!at) {
-          console.warn(`deep: request for ${req.boardId} dropped: its Board is gone`);
+        if (!at || (at.current && at.b.result === '*')) {
+          // Gone, or (a request saved before deep analysis took finished games only) a game still being played.
+          console.warn(`deep: request for ${req.boardId} dropped: its Board is ${at ? 'not finished' : 'gone'}`);
           this.site.cancelDeep(req.boardId);
           continue;
         }
