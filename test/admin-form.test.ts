@@ -3,8 +3,8 @@ import { boardIndex, formatPasses, mergeForms, trackedIds, type EvBlock } from '
 
 describe('formatPasses', () => {
   it('shows unset, or each Pass with its budget or off', () => {
-    expect(formatPasses(null, [1e6, 1e7, 1e8])).toBe('unset — the Queue is idle');
-    expect(formatPasses([true, false, true], [1e6, 1e7, 1e8])).toBe('Pass 1 1M · Pass 2 off · Pass 3 100M');
+    expect(formatPasses(null, [1e6, 1e7])).toBe('unset — the Queue is idle');
+    expect(formatPasses([true, false], [1e6, 1e7])).toBe('Pass 1 1M · Pass 2 off');
   });
 });
 

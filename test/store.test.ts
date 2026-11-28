@@ -23,9 +23,9 @@ describe('dataStore', () => {
   const event = { tourId: 'T', name: 'Event', link: 'https://lichess.org/broadcast/x/T' };
   const dead = { tourId: 'T', boardId: 'G', board: 1, ply: 3, at: 7 };
   const state: PersistedState = {
-    version: 6,
+    version: 7,
     deep: [],
-    settings: { engine: null, passes: [true, true, true] }, // what a version 2 or 3 job time becomes
+    settings: { engine: null, passes: [true, true] }, // what a version 2 or 3 job time becomes
     primary: 'T',
     events: [{ event, topN: 6, current: { tourId: 'T', roundId: 'R' }, dead: [dead] }],
   };
@@ -79,7 +79,7 @@ describe('dataStore', () => {
     writeFileSync(path, JSON.stringify(data));
     expect(await s.load()).toBeNull();
     for (const bad of [
-      { ...state, version: 7 },
+      { ...state, version: 8 },
       { ...state, settings: { engine: null, passes: 3 } },
       { ...state, events: {} },
       { ...state, primary: 3 },
@@ -102,9 +102,9 @@ describe('dataStore', () => {
     const path = join(dir, 'state.json');
     writeFileSync(path, JSON.stringify(v2({ event: null }, { current: null, dead: [] })));
     expect(await dataStore(path).load()).toEqual({
-      version: 6,
+      version: 7,
       deep: [],
-      settings: { engine: null, passes: [true, true, true] },
+      settings: { engine: null, passes: [true, true] },
       primary: null,
       events: [],
     });
@@ -138,6 +138,18 @@ describe('dataStore', () => {
     }
   });
 
+  it('migrates version 6 Passes to version 7: the deep Pass slot goes, deep requests stay', async () => {
+    const path = join(dir, 'state.json');
+    const deep = [{ tourId: 'T', roundId: 'R0', boardId: 'G', board: 2, at: 5, left: [3, 4], total: 9 }];
+    const v6 = (passes: boolean[] | null) => ({ ...state, version: 6, deep, settings: { engine: null, passes } });
+    writeFileSync(path, JSON.stringify(v6([true, false, true])));
+    expect(await dataStore(path).load()).toEqual({ ...state, deep, settings: { engine: null, passes: [true, false] } });
+    writeFileSync(path, JSON.stringify(v6([true, true, false])));
+    expect((await dataStore(path).load())?.settings.passes).toEqual([true, true]);
+    writeFileSync(path, JSON.stringify(v6(null)));
+    expect((await dataStore(path).load())?.settings.passes).toBeNull();
+  });
+
   it('migrates a version 3 job time to the default Passes; an unset one stays unset', async () => {
     const path = join(dir, 'state.json');
     const v3 = (jobTimeMs: number | null) => ({ ...state, version: 3, settings: { engine: null, jobTimeMs } });
@@ -151,7 +163,7 @@ describe('dataStore', () => {
     const path = join(dir, 'state.json');
     const v5 = (passesMs: (number | null)[] | null) => ({ ...state, version: 5, settings: { engine: null, passesMs } });
     writeFileSync(path, JSON.stringify(v5([1000, null, 100_000])));
-    expect((await dataStore(path).load())?.settings.passes).toEqual([true, false, true]);
+    expect((await dataStore(path).load())?.settings.passes).toEqual([true, false]);
     writeFileSync(path, JSON.stringify(v5(null)));
     expect((await dataStore(path).load())?.settings.passes).toBeNull();
   });

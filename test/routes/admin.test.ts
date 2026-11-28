@@ -46,7 +46,7 @@ function setup(adminPassword = 'pw') {
     copyRestarts: (role: CopyRole) => ({ main: 2, multi: 1, deep_main: 4, deep_multi: 3 })[role],
     timing: [] as JobTiming[],
     passCounts: [] as number[],
-    passNodes: [1e6, 1e7, 1e8] as const,
+    passNodes: [1e6, 1e7] as const,
     evictions: [],
     requestDeep: vi.fn(async (_t: string, _r: string, boardId: string): Promise<DeepResult> =>
       boardId === 'gameNone' ? 'unknown board' : boardId === 'gameLive' ? 'live board' : 'ok',
@@ -114,7 +114,7 @@ describe('admin auth', () => {
       ['put', '/event/t/topn', { n: 3 }],
       ['put', '/event/t/tracked', { boardIds: [] }],
       ['put', '/primary', { tourId: 't' }],
-      ['put', '/passes', { on: [true, true] }],
+      ['put', '/passes', { on: [true] }],
       ['post', '/dead/requeue', { boardId: 'a', ply: 1 }],
       ['post', '/dead/discard', { boardId: 'a', ply: 1 }],
       ['post', '/deep', { tourId: 'tourAAAA', roundId: 'roundAAA', boardId: 'gameDeep' }],
@@ -276,12 +276,12 @@ describe('admin routes', () => {
   it('validates the Passes', async () => {
     const { agent, scheduler } = setup();
     await login(agent);
-    for (const on of [true, 'x', undefined, [true], [true, true, true], [1, 0], [50, null, 900]]) {
+    for (const on of [true, 'x', undefined, [], [true, true], [1], [50, null]]) {
       expect((await agent.put('/api/admin/passes').send({ on })).status).toBe(400);
     }
-    await agent.put('/api/admin/passes').send({ on: [false, true] });
+    await agent.put('/api/admin/passes').send({ on: [false] });
     await agent.put('/api/admin/passes').send({ on: null });
-    expect(scheduler.setPasses.mock.calls).toEqual([[[true, false, true]], [null]]);
+    expect(scheduler.setPasses.mock.calls).toEqual([[[true, false]], [null]]);
   });
 
   it('requeues and discards Dead-letter queue entries', async () => {
@@ -373,7 +373,7 @@ describe('admin routes', () => {
       deepCopies: { main: { state: 'up', restarts: 4 }, multi: { state: 'up', restarts: 3 } },
       timing: [],
       passes: DEFAULT_PASSES,
-      passNodes: [1e6, 1e7, 1e8],
+      passNodes: [1e6, 1e7],
       running: null,
       queue: { current: [], backfill: 0, deferred: [], deep: [] },
       passCounts: [],

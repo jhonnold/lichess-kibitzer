@@ -114,7 +114,7 @@ const boot = async () => {
         if (roundId === ROUND_B) all.updates.forEach((u) => void (u.gameId = IDS_B[IDS.indexOf(u.gameId)]));
         return (src = srcOf[roundId] = all);
       },
-      passNodes: [5000, 10_000, 20_000], // 5, 10 and 20 ms on the fake engine
+      passNodes: [5000, 10_000], // 5 and 10 ms on the fake engine
       deepNodes: 20_000, // 20 ms a ply
     },
     app: { sse: { throttleMs: 20 } },
@@ -206,7 +206,7 @@ describe('live analysis over SSE', () => {
       replay();
       expect(readLog().filter((l) => l.startsWith('go'))).toEqual([]);
 
-      await admin('PUT', '/passes', { on: [false, false] });
+      await admin('PUT', '/passes', { on: [false] });
       await vi.waitFor(() => expect(positions().length).toBeGreaterThanOrEqual(2), WAIT);
       const latest = (id: string) => src.updates.findLast((u) => u.gameId === id)!.uci.join(' ');
       expect(new Set(positions().slice(0, 2))).toEqual(
@@ -252,7 +252,7 @@ describe('live analysis over SSE', () => {
   it(
     'a restart resumes the Current Round and finishes its evals',
     async () => {
-      await admin('PUT', '/passes', { on: [false, false] });
+      await admin('PUT', '/passes', { on: [false] });
       await track();
       replay();
       await vi.waitFor(
@@ -288,7 +288,7 @@ describe('live analysis over SSE', () => {
     'two Events over SSE: each stream sees only its Boards; the Archive hides both Current Rounds',
     async () => {
       const url = `http://127.0.0.1:${srv.port}/api/events`;
-      await admin('PUT', '/passes', { on: [false, false] });
+      await admin('PUT', '/passes', { on: [false] });
       await admin('POST', '/event', { link: 'A', topN: 2 });
       await admin('POST', '/event', { link: 'B', topN: 2 });
       const a = await sse(`${url}?tour=${TOUR_A}`);
@@ -365,7 +365,7 @@ describe('live analysis over SSE', () => {
     'imports a finished Event into the Archive, every Board; an Admin deep-analyses an archived Board',
     async () => {
       const c = await sse(`http://127.0.0.1:${srv.port}/api/events`);
-      await admin('PUT', '/passes', { on: [false, true] });
+      await admin('PUT', '/passes', { on: [false] });
       await admin('POST', '/event', { link: 'F' });
       type Listed = { tourId: string; rounds: { roundId: string; boards: number }[] }[];
       const listed = async () =>

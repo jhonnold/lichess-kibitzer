@@ -66,13 +66,13 @@ async function readJson(path: string): Promise<unknown | null> {
   }
 }
 
-/** A version 6 state file, or null when malformed. */
+/** A version 6 or 7 state file (cast as version 7; toV7 makes it one), or null when malformed. */
 function parseV6(data: Record<string, unknown>): PersistedState | null {
   if (!isObj(data.settings) || (data.settings.passes !== null && !Array.isArray(data.settings.passes))) return null;
   return deepOk(data) ? parseEvents(data) : null;
 }
 
-/** A version 5 state file as version 6, or null when malformed. */
+/** A version 5 state file as version 7, or null when malformed. */
 function parseV5(data: Record<string, unknown>): PersistedState | null {
   const state = deepOk(data) ? parseV4(data) : null;
   return state && { ...state, deep: data.deep as DeepRequest[] };
@@ -92,29 +92,29 @@ function deepOk(data: Record<string, unknown>): boolean {
   return Array.isArray(data.deep) && data.deep.every(ok);
 }
 
-/** A version 4 state file as version 6 (no deep requests), or null when malformed. Its Pass times become on/off: a
+/** A version 4 state file as version 7 (no deep requests), or null when malformed. Its Pass times become on/off: a
  *  Pass with a time is on. */
 function parseV4(data: Record<string, unknown>): PersistedState | null {
   if (!isObj(data.settings) || (data.settings.passesMs !== null && !Array.isArray(data.settings.passesMs))) return null;
   const { passesMs, ...rest } = data.settings as Record<string, unknown> & { passesMs: (number | null)[] | null };
-  const passes: PassesOn | null = passesMs && [true, passesMs[1] != null, passesMs[2] != null];
+  const passes = passesMs && ([true, passesMs[1] != null] satisfies PassesOn);
   const state = parseEvents(data);
-  return state && { ...state, version: 6, settings: { ...(rest as Omit<SiteSettings, 'passes'>), passes }, deep: [] };
+  return state && { ...state, version: 7, settings: { ...(rest as Omit<SiteSettings, 'passes'>), passes }, deep: [] };
 }
 
-/** Version 3 settings (a job time) as version 6: a set job time becomes the default Passes, unset stays unset. */
+/** Version 3 settings (a job time) as version 7: a set job time becomes the default Passes, unset stays unset. */
 function passesOf(settings: Record<string, unknown>): SiteSettings {
   const { jobTimeMs, ...rest } = settings;
   return { ...(rest as Omit<SiteSettings, 'passes'>), passes: jobTimeMs === null ? null : [...DEFAULT_PASSES] };
 }
 
-/** A version 3 state file as version 6, or null when malformed. */
+/** A version 3 state file as version 7, or null when malformed. */
 function parseV3(data: Record<string, unknown>): PersistedState | null {
   const state = parseEvents(data);
-  return state && { ...state, version: 6, settings: passesOf(data.settings as Record<string, unknown>), deep: [] };
+  return state && { ...state, version: 7, settings: passesOf(data.settings as Record<string, unknown>), deep: [] };
 }
 
-/** The events and primary of a version 3-6 state file (cast as version 6), or null when malformed. */
+/** The events and primary of a version 3-6 state file (cast as version 7), or null when malformed. */
 function parseEvents(data: Record<string, unknown>): PersistedState | null {
   if (!isObj(data.settings) || !Array.isArray(data.events)) return null;
   if (data.primary !== null && typeof data.primary !== 'string') return null;
@@ -126,7 +126,7 @@ function parseEvents(data: Record<string, unknown>): PersistedState | null {
   return data as unknown as PersistedState;
 }
 
-/** A version 2 state file as version 6, or null when malformed. An Event becomes the one entry and the Primary; Idle
+/** A version 2 state file as version 7, or null when malformed. An Event becomes the one entry and the Primary; Idle
  *  becomes no entries, and its topN is dropped (the in-memory default applies to the next Event). */
 function parseV2(data: Record<string, unknown>): PersistedState | null {
   if (!isObj(data.settings) || !Array.isArray(data.dead)) return null;
@@ -147,11 +147,18 @@ function parseV2(data: Record<string, unknown>): PersistedState | null {
         },
       ]
     : [];
-  return { version: 6, settings: passesOf(site), primary: event?.tourId ?? null, events, deep: [] };
+  return { version: 7, settings: passesOf(site), primary: event?.tourId ?? null, events, deep: [] };
+}
+
+/** Any parsed state as version 7: the deep Pass left the Passes (search-budgets ADR 0002), so Pass on/off is
+ *  [Pass 1, Pass 2]. */
+function toV7(s: PersistedState): PersistedState {
+  const p = s.settings.passes as boolean[] | null;
+  return { ...s, version: 7, settings: { ...s.settings, passes: p && [true, !!p[1]] } };
 }
 
 export interface DataStore {
-  load(): Promise<PersistedState | null>; // always version 6 (2-5 migrated); null: missing, or version 1 (discarded, logged once)
+  load(): Promise<PersistedState | null>; // always version 7 (2-6 migrated); null: missing, or version 1 (discarded, logged once)
   save(s: PersistedState): Promise<void>;
   loadRound(tourId: string, roundId: string): Promise<Round | null>; // null: missing
   saveRound(r: Round): Promise<void>; // coalesced per file
@@ -197,10 +204,11 @@ export function dataStore(file = process.env.DATA_FILE || DEFAULT_DATA_FILE): Da
         return null;
       }
       const parse = isObj(data)
-        ? { 6: parseV6, 5: parseV5, 4: parseV4, 3: parseV3, 2: parseV2 }[data.version as number]
+        ? { 7: parseV6, 6: parseV6, 5: parseV5, 4: parseV4, 3: parseV3, 2: parseV2 }[data.version as number]
         : undefined;
-      const state = parse?.(data as Record<string, unknown>) ?? null;
-      if (!state) throw new Error(`${file}: not a lichess-kibitzer state file`);
+      const parsed = parse?.(data as Record<string, unknown>) ?? null;
+      if (!parsed) throw new Error(`${file}: not a lichess-kibitzer state file`);
+      const state = toV7(parsed);
       const engine = state.settings.engine && migrateEngine(state.settings.engine); // older config shapes
       return { ...state, settings: { ...state.settings, engine } };
     },

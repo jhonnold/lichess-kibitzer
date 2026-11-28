@@ -1,7 +1,7 @@
 import { formatNodes, type PassNodes } from './passes.js';
 import type { PassesOn } from './types.js';
 
-/** 'Pass 1 1M · Pass 2 10M · Pass 3 off' (nodes), or that the Queue is idle. */
+/** 'Pass 1 1M · Pass 2 off' (nodes), or that the Queue is idle. */
 export const formatPasses = (p: PassesOn | null, nodes: PassNodes): string =>
   p === null
     ? 'unset — the Queue is idle'
