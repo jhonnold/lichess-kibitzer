@@ -1,5 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { DEEP_NODES, formatNodes, nextPass, nodesOf, PASS_NODES, passesOf } from '../shared/passes.js';
+import {
+  DEEP_NODES,
+  formatNodes,
+  nextPass,
+  nodesOf,
+  PASS_NODES,
+  passesOf,
+  POOL_MB,
+  processMb,
+} from '../shared/passes.js';
 import type { Eval, PassesOn } from '../shared/types.js';
 
 const ev = (kind: Eval['kind'], nodes?: number, ms?: number): Eval => ({
@@ -67,5 +76,12 @@ describe('formatNodes', () => {
       '1.5k',
       '850',
     ]);
+  });
+});
+
+describe('processMb', () => {
+  it('is ~49 MB plus the Pass Hash: ~114 MB a Pass 0 pair, ~226 MB a Pass 1 pair', () => {
+    expect([processMb(0), processMb(1)]).toEqual([57, 113]);
+    expect(Math.floor(POOL_MB / (2 * processMb(1)))).toBe(9); // Pass 1 pairs the pool holds
   });
 });

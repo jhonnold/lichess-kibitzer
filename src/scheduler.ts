@@ -1,7 +1,7 @@
 import { Chess } from 'chess.js';
 import { copyOptions } from '../shared/engine-config.js';
 import { noLegalMoves, type DeepMode } from '../shared/deep.js';
-import { nextPass, nodesOf, PASS_HASH_MB, PASS_NODES, type PassNodes } from '../shared/passes.js';
+import { nextPass, nodesOf, PASS_HASH_MB, PASS_NODES, POOL_MB, processMb, type PassNodes } from '../shared/passes.js';
 import { Queue, type EvictedJob, type Eviction, type Job } from '../shared/queue.js';
 import { passTimings, type JobSample, type JobTiming } from '../shared/timing.js';
 import type * as T from '../shared/types.js';
@@ -35,6 +35,7 @@ export interface SchedulerOpts {
   now?: () => number; // default Date.now
   after?: (ms: number, fn: () => void) => () => void; // restart backoff; default setTimeout(unref) → cancel; tests inject
   passNodes?: PassNodes; // node budget of each Pass; default PASS_NODES (tests and the demo: small ones)
+  poolMb?: number; // memory the running and paused Jobs' processes may take (estimated); default POOL_MB (tests: small)
   deepNodes?: number; // deep analysis node budget per ply; default DEEP_NODES (tests and the demo: small)
   deepLaunch?: (cfg: T.EngineConfig, role: T.EngineRole) => Promise<Engine>; // the deep pair; default `launch`
   fetchOpening?: OpeningFetch; // masters explorer for untagged Boards; undefined = no fallback (tests, demo)
@@ -47,8 +48,8 @@ interface Half {
   nodes: number | null;
 }
 
-/** Why a Run's search ended early. preempt: stopped for `evicted` (its Pass was turned off; recorded as today's
- *  evictions); restart: engine config change (requeued unrecorded); drop: Round swap, Event removed or shutdown; reap:
+/** Why a Run's search ended early. preempt: stopped for `evicted` (its Pass was turned off, or the pool needed room;
+ *  recorded as a stopped search: Provisional, or kept if deeper); restart: engine config change (requeued unrecorded); drop: Round swap, Event removed or shutdown; reap:
  *  its position is no longer queued at its Pass, or changed (nothing recorded). */
 type Stop = null | 'preempt' | 'restart' | 'drop' | 'reap';
 
@@ -81,6 +82,7 @@ interface Run {
   stop: Stop;
   evicted: Eviction | null;
   ending: boolean; // its processes are quit or killed on purpose: their exits are not crashes
+  queued: boolean; // paused, its Job waiting in the Queue (marked started)
   detach: (() => void)[]; // removes this Run's listeners from its processes
   settled: Promise<void>; // the Job is finished (recorded, requeued or dropped) and its processes told to go
   yield: (() => void) | null; // ends the loop's wait for this Run: it was paused
@@ -113,6 +115,7 @@ export class Scheduler {
   private readonly copies: Record<T.EngineRole, Copy> = { main: newCopy(), multi: newCopy() };
   private run: Run | null = null; // the running Job
   private readonly started = new Map<string, Run>(); // every started Job (running and paused), by boardId:ply
+  private readonly stopping = new Set<Run>(); // paused Runs stopped to make room, until their results are in
   private readonly quitting = new Set<Promise<void>>(); // finished Jobs' processes on their way out
   private launching: Job | null = null; // out of the Queue, its processes being launched
   /** A finished Job's process per copy, kept for the next Job (each search starts with `ucinewgame`); with its exit
@@ -179,6 +182,17 @@ export class Scheduler {
     if (role === 'deep_main' || role === 'deep_multi')
       return this.deepPool.copyRestarts(role === 'deep_main' ? 'main' : 'multi');
     return this.copies[role].restarts;
+  }
+
+  /** The estimated memory of the started Jobs' processes, and the cap it is held under (MB). */
+  get pool(): { usedMb: number; capMb: number } {
+    return { usedMb: this.usedMb, capMb: this.opts.poolMb ?? POOL_MB };
+  }
+
+  private get usedMb(): number {
+    let mb = 0;
+    for (const r of this.started.values()) mb += (r.proc.multi ? 2 : 1) * processMb(r.job.pass);
+    return mb;
   }
 
   /** Node budget of each Pass (index = Pass). */
@@ -524,8 +538,9 @@ export class Scheduler {
     run.sliceStart = null;
     run.pauses++;
     this.run = null;
-    if (!this.queue.requeue({ ...run.job, started: true }, now))
-      void this.kill(run, 'reap'); // its ply is gone
+    run.queued = this.queue.requeue({ ...run.job, started: true }, now);
+    // Its ply is gone: kill it.
+    if (!run.queued) void this.kill(run, 'reap');
     else {
       if (run.job.pass === 0) this.provisional(run);
       pauses.inc({ reason: why });
@@ -565,11 +580,34 @@ export class Scheduler {
     }
   }
 
+  /** Before a new Job starts: while its processes would take the pool over its cap, stop the paused Job that has done
+   *  the least work (its main copy's nodes). Its result is recorded as a stopped search's, and it is queued again from
+   *  scratch. The running Job is never stopped for room. */
+  private makeRoom(needMb: number): void {
+    const cap = this.opts.poolMb ?? POOL_MB;
+    while (this.usedMb + needMb > cap) {
+      let least: Run | null = null;
+      for (const r of this.started.values()) {
+        if (r === this.run || !r.queued || r.stop) continue;
+        if (!least || (r.main.nodes ?? 0) < (least.main.nodes ?? 0)) least = r;
+      }
+      if (!least) return;
+      this.started.delete(keyOf(least.job));
+      this.stopping.add(least);
+      this.queue.take(least.job.boardId, least.job.ply); // out of the Queue until its result is in
+      least.queued = false;
+      least.stop = 'preempt';
+      least.evicted = 'pool';
+      void this.stopEngines(least); // resumes it: `stop` ends its search within a depth
+    }
+  }
+
   /** End a Run's processes now (SIGKILL), on purpose; `stop` says what becomes of its Job (finish). A queued Job of it
    *  starts from scratch next time. Resolves once they have exited. */
   private kill(run: Run, stop: 'restart' | 'drop' | 'reap'): Promise<void> {
     run.stop = stop;
     run.ending = true;
+    run.queued = false;
     const k = keyOf(run.job);
     if (this.started.get(k) === run) this.started.delete(k);
     this.queue.markStarted(run.job.boardId, run.job.ply, false);
@@ -608,7 +646,10 @@ export class Scheduler {
         // A paused Job resumes (its tier may have changed meanwhile); any other starts on its own processes.
         let run = this.started.get(keyOf(job)) ?? null;
         if (run) run.job = fresh(job);
-        else run = await this.startRun(fresh(job), rs);
+        else {
+          this.makeRoom(2 * processMb(job.pass));
+          run = await this.startRun(fresh(job), rs);
+        }
         if (!run) continue;
         await this.resumeRun(run);
         this.site.setSearch(null, null);
@@ -666,6 +707,7 @@ export class Scheduler {
       stop: null,
       evicted: null,
       ending: false,
+      queued: false,
       detach: [],
       settled: Promise.resolve(),
       yield: null,
@@ -705,6 +747,7 @@ export class Scheduler {
   /** Run (or resume) it until it finishes or is paused. */
   private resumeRun(run: Run): Promise<void> {
     const now = this.now;
+    run.queued = false; // next() took its Job
     run.sliceStart = now;
     run.startedAt = now - run.activeMs;
     this.run = run;
@@ -722,7 +765,10 @@ export class Scheduler {
   private finish(run: Run, o: Outcome): void {
     const k = keyOf(run.job);
     if (this.started.get(k) === run) this.started.delete(k);
+    this.stopping.delete(run);
     const wasPaused = this.run !== run;
+    const queued = run.queued;
+    run.queued = false;
     if (!wasPaused) {
       this.run = null;
       run.activeMs += this.now - (run.sliceStart ?? this.now);
@@ -741,11 +787,11 @@ export class Scheduler {
     const labels = { tier: job.tier, pass: String(job.pass) };
     if (run.stop === 'drop' || run.stop === 'reap') return void jobs.inc({ ...labels, outcome: 'dropped' });
     if (run.stop === 'restart') {
-      if (!wasPaused) this.queue.requeue(job, this.now); // a paused one is still queued
+      if (!queued) this.queue.requeue(job, this.now); // a paused one is still queued
       jobs.inc({ ...labels, outcome: 'interrupted' });
       return this.publishQueue();
     }
-    if (wasPaused) this.queue.take(job.boardId, job.ply); // it finished while paused: its queued entry is done
+    if (queued) this.queue.take(job.boardId, job.ply); // it finished while paused: its queued entry is done
     this.record(run, o);
     this.publishQueue();
     if (wasPaused) this.kick();
@@ -998,7 +1044,7 @@ export class Scheduler {
    *  when the running one is among them, also wait for the loop to end. */
   private async halt(how: 'drop' | 'restart', tourId?: string): Promise<void> {
     const mine = (j: Job | null | undefined) => !!j && (tourId === undefined || j.tourId === tourId);
-    const runs = [...this.started.values()].filter((r) => mine(r.job));
+    const runs = [...this.started.values(), ...this.stopping].filter((r) => mine(r.job));
     this.halting = tourId === undefined || mine(this.run?.job) || mine(this.launching);
     const gone = runs.map((r) => this.kill(r, how));
     if (tourId === undefined) gone.push(this.quitSpares(), ...this.quitting);

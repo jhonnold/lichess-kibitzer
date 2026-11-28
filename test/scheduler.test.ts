@@ -10,7 +10,7 @@ import type { GameUpdate } from '../src/lichess/stream.js';
 import type { RoundState } from '../src/round-state.js';
 import { SiteState } from '../src/site-state.js';
 import { dataStore, type DataStore } from '../src/store.js';
-import { type PassNodes } from '../shared/passes.js';
+import { processMb, type PassNodes } from '../shared/passes.js';
 import { MAX_CRASHES } from '../shared/queue.js';
 import { RESTART_MIN_MS, Scheduler } from '../src/scheduler.js';
 import { val } from './helpers/metric.js';
@@ -97,6 +97,7 @@ function setup(
     deepNodes?: number; // default 20_000: 20 ms per ply
     deepArgs?: string[]; // the deep main copy (its own log: deepLog)
     deepMultiArgs?: string[]; // the deep multi copy (deepMultiLog, --offset 5)
+    poolMb?: number; // default POOL_MB
   } = {},
 ) {
   site = new SiteState(
@@ -135,6 +136,7 @@ function setup(
       return () => clearTimeout(h);
     },
     passNodes: budgets as unknown as PassNodes,
+    poolMb: opts.poolMb,
     deepNodes: opts.deepNodes ?? 20_000,
     deepLaunch: (_cfg, role) =>
       Engine.start(process.execPath, {
@@ -1179,6 +1181,27 @@ describe('Scheduler pause and resume', () => {
     await sched.stop();
     expect(Date.now() - t0).toBeLessThan(1000);
     expect(more.every((e) => e.exited)).toBe(true);
+  });
+
+  it('a full pool stops the paused Job with the least work, keeps its result as stopped, and queues it again', async () => {
+    const pool0 = await val(evictions, { reason: 'pool' });
+    setup({ topN: 1, passesMs: [5000, null], poolMb: 2 * 2 * processMb(0) }); // room for two Pass 0 pairs
+    await sched.startRound('T1', roundInfo('R1', ['g1']), null);
+    await until(() => searching('g1', 0) && hasLines());
+    src.push(upd('g1', E4.slice(0, 1))); // ply 0 paused; ply 1 starts: the pool is full
+    await until(() => searching('g1', 1) && hasLines());
+    const runs = (sched as unknown as { started: Map<string, { main: { nodes: number | null } }> }).started;
+    runs.get('g1:0')!.main.nodes = 1e9; // ply 0 has done more work
+    src.push(upd('g1', E4.slice(0, 2))); // ply 1 paused; ply 2 needs room: ply 1 is stopped
+    await until(() => searching('g1', 2));
+    await poll(() => sched.evictions[0]?.reason === 'pool');
+    expect(sched.evictions[0]).toMatchObject({ ply: 1, reason: 'pool', action: 'dropped' });
+    expect((await val(evictions, { reason: 'pool' })) - pool0).toBe(1);
+    expect(evalOf('g1', 1)?.kind).toBe('provisional');
+    expect(sched.paused.map((p) => p.job.ply)).toEqual([0]);
+    expect(queued('g1', 1)).toMatchObject({ tier: 'backfill' });
+    expect(queued('g1', 1)?.started).toBeFalsy(); // from scratch
+    expect(sched.pool).toEqual({ usedMb: 2 * 2 * processMb(0), capMb: 2 * 2 * processMb(0) }); // the running Job's too
   });
 
   it('times a Job by its search, not by the time it was paused', async () => {

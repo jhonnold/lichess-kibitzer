@@ -28,8 +28,9 @@ export const MAX_CRASHES = 3;
 
 /** Why a running Job is paused (or, when its Pass is turned off, stopped). stale: its Board moved on; backfill: a live
  *  position waits; upgrade: a deepening Job (Pass ≥ 1) gives way to a lower Pass, or its Pass is no longer allowed. A
- *  running live Job is never paused for another live position: Pass 0 is short (1M nodes). */
-export type Eviction = 'stale' | 'backfill' | 'upgrade';
+ *  running live Job is never paused for another live position: Pass 0 is short (1M nodes). pool: a paused Job stopped
+ *  to make room for a new one (the pool of processes was full). */
+export type Eviction = 'stale' | 'backfill' | 'upgrade' | 'pool';
 
 /** A Job that was paused or stopped early, for the Admin status page. depth = the ply's eval after it (null: none). */
 export interface EvictedJob {
