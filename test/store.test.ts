@@ -23,9 +23,9 @@ describe('dataStore', () => {
   const event = { tourId: 'T', name: 'Event', link: 'https://lichess.org/broadcast/x/T' };
   const dead = { tourId: 'T', boardId: 'G', board: 1, ply: 3, at: 7 };
   const state: PersistedState = {
-    version: 5,
+    version: 6,
     deep: [],
-    settings: { engine: null, passesMs: [1000, 10_000, 100_000] }, // what a version 2 or 3 job time becomes
+    settings: { engine: null, passes: [true, true, true] }, // what a version 2 or 3 job time becomes
     primary: 'T',
     events: [{ event, topN: 6, current: { tourId: 'T', roundId: 'R' }, dead: [dead] }],
   };
@@ -79,8 +79,8 @@ describe('dataStore', () => {
     writeFileSync(path, JSON.stringify(data));
     expect(await s.load()).toBeNull();
     for (const bad of [
-      { ...state, version: 6 },
-      { ...state, settings: { engine: null, passesMs: 3 } },
+      { ...state, version: 7 },
+      { ...state, settings: { engine: null, passes: 3 } },
       { ...state, events: {} },
       { ...state, primary: 3 },
       { ...state, settings: null },
@@ -102,21 +102,24 @@ describe('dataStore', () => {
     const path = join(dir, 'state.json');
     writeFileSync(path, JSON.stringify(v2({ event: null }, { current: null, dead: [] })));
     expect(await dataStore(path).load()).toEqual({
-      version: 5,
+      version: 6,
       deep: [],
-      settings: { engine: null, passesMs: [1000, 10_000, 100_000] },
+      settings: { engine: null, passes: [true, true, true] },
       primary: null,
       events: [],
     });
   });
 
-  it('round-trips version 5 deep requests, and migrates version 4 to no deep requests', async () => {
+  it('round-trips deep requests, migrates version 5 ones, and version 4 to no deep requests', async () => {
     const path = join(dir, 'state.json');
     const s = dataStore(path);
     const deep = [{ tourId: 'T', roundId: 'R0', boardId: 'G', board: 2, at: 5, left: [3, 4], total: 9 }];
     await s.save({ ...state, deep });
     expect(await s.load()).toEqual({ ...state, deep });
-    const v4: Record<string, unknown> = { ...state, version: 4 };
+    const v5 = { ...state, version: 5, deep, settings: { engine: null, passesMs: [1000, 10_000, 100_000] } };
+    writeFileSync(path, JSON.stringify(v5));
+    expect(await s.load()).toEqual({ ...state, deep });
+    const v4: Record<string, unknown> = { ...v5, version: 4 };
     delete v4.deep;
     writeFileSync(path, JSON.stringify(v4));
     expect(await s.load()).toEqual(state);
@@ -128,6 +131,7 @@ describe('dataStore', () => {
       { ...state, deep: [{ ...deep[0], board: '2' }] },
       { ...state, deep: [{ ...deep[0], total: undefined }] },
       { ...v4, version: 5 },
+      { ...v5, settings: { engine: null, passesMs: 3 } },
     ]) {
       writeFileSync(path, JSON.stringify(bad));
       await expect(s.load()).rejects.toThrow(/not a lichess-kibitzer state file/);
@@ -140,21 +144,33 @@ describe('dataStore', () => {
     writeFileSync(path, JSON.stringify(v3(15_000)));
     expect(await dataStore(path).load()).toEqual(state);
     writeFileSync(path, JSON.stringify(v3(null)));
-    expect((await dataStore(path).load())?.settings).toEqual({ engine: null, passesMs: null });
+    expect((await dataStore(path).load())?.settings).toEqual({ engine: null, passes: null });
   });
 
-  it('migrates a pre-copies engine config on load, from version 2 and version 3', async () => {
+  it('migrates version 5 Pass times to on/off: a Pass with a time is on, unset stays unset', async () => {
+    const path = join(dir, 'state.json');
+    const v5 = (passesMs: (number | null)[] | null) => ({ ...state, version: 5, settings: { engine: null, passesMs } });
+    writeFileSync(path, JSON.stringify(v5([1000, null, 100_000])));
+    expect((await dataStore(path).load())?.settings.passes).toEqual([true, false, true]);
+    writeFileSync(path, JSON.stringify(v5(null)));
+    expect((await dataStore(path).load())?.settings.passes).toBeNull();
+  });
+
+  it('migrates older engine configs on load: pre-copies (version 2), per-copy Threads/Hash (version 5)', async () => {
     const path = join(dir, 'state.json');
     const old = { path: '/e', options: { Threads: '2', Hash: '64', MultiPV: '5' } };
-    const migrated = {
+    const migrated = { path: '/e', options: {}, multiPv: 5 };
+    writeFileSync(path, JSON.stringify(v2({ engine: old })));
+    expect((await dataStore(path).load())?.settings.engine).toEqual(migrated);
+    writeFileSync(path, JSON.stringify({ ...state, settings: { ...state.settings, engine: old } }));
+    expect((await dataStore(path).load())?.settings.engine).toEqual(migrated);
+    const copies = {
       path: '/e',
       options: {},
       main: { threads: 2, hash: 64 },
       multi: { threads: 2, hash: 64, multiPv: 5 },
     };
-    writeFileSync(path, JSON.stringify(v2({ engine: old })));
-    expect((await dataStore(path).load())?.settings.engine).toEqual(migrated);
-    writeFileSync(path, JSON.stringify({ ...state, settings: { ...state.settings, engine: old } }));
+    writeFileSync(path, JSON.stringify({ ...state, version: 5, settings: { engine: copies, passesMs: null } }));
     expect((await dataStore(path).load())?.settings.engine).toEqual(migrated);
   });
 

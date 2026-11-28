@@ -8,7 +8,7 @@ import { LichessError, type RoundInfo } from '../../src/lichess/api.js';
 import { SiteState } from '../../src/site-state.js';
 import type { DeepHeld, DeepProgress, DeepResult, EngineState } from '../../src/scheduler.js';
 import type { JobTiming } from '../../shared/timing.js';
-import { DEFAULT_PASSES_MS, type EngineRole } from '../../shared/types.js';
+import { DEFAULT_PASSES, type EngineRole } from '../../shared/types.js';
 import { engineConfig } from '../../shared/engine-config.js';
 
 const FAKE = fileURLToPath(new URL('../fixtures/fake-uci.mjs', import.meta.url));
@@ -46,6 +46,7 @@ function setup(adminPassword = 'pw') {
     copyRestarts: (role: EngineRole) => (role === 'main' ? 2 : 1),
     timing: [] as JobTiming[],
     passCounts: [] as number[],
+    passNodes: [1e6, 1e7, 1e8] as const,
     evictions: [],
     requestDeep: vi.fn(async (_t: string, _r: string, boardId: string): Promise<DeepResult> =>
       boardId === 'gameNone' ? 'unknown board' : boardId === 'gameOffP' ? 'pass 3 off' : 'ok',
@@ -112,7 +113,7 @@ describe('admin auth', () => {
       ['put', '/event/t/topn', { n: 3 }],
       ['put', '/event/t/tracked', { boardIds: [] }],
       ['put', '/primary', { tourId: 't' }],
-      ['put', '/passes', { ms: [50, null, null] }],
+      ['put', '/passes', { on: [true, true] }],
       ['post', '/dead/requeue', { boardId: 'a', ply: 1 }],
       ['post', '/dead/discard', { boardId: 'a', ply: 1 }],
       ['post', '/deep', { tourId: 'tourAAAA', roundId: 'roundAAA', boardId: 'gameDeep' }],
@@ -163,16 +164,15 @@ describe('admin routes', () => {
     const { agent, scheduler } = setup();
     await login(agent);
     const put = (body: object) => agent.put('/api/admin/config').send(body);
-    const copies = { main: { threads: 2, hash: 64 }, multi: { threads: 1, hash: 32, multiPv: 3 } };
+    const copies = { multiPv: 3 };
     expect((await put({ path: '/e', options: { Style: 1 }, ...copies })).status).toBe(400);
     expect((await put({ path: '/e', options: { 'Style\nquit': '1' }, ...copies })).status).toBe(400);
     expect((await put({ path: '/e', options: { Style: '1\nquit' }, ...copies })).status).toBe(400);
-    expect((await put({ path: '/e', options: { MultiPV: '3' }, ...copies })).status).toBe(400); // a copy's own
-    expect((await put({ path: '/e', options: {} })).status).toBe(400); // no copies
-    expect((await put({ path: '/e', options: {}, ...copies, main: { threads: 0, hash: 64 } })).status).toBe(400);
-    expect(
-      (await put({ path: '/e', options: {}, ...copies, multi: { threads: 1, hash: 32, multiPv: 1 } })).status,
-    ).toBe(400);
+    for (const own of ['MultiPV', 'Hash', 'Threads', 'SoftNodes'])
+      // the Kibitzer's own
+      expect((await put({ path: '/e', options: { [own]: '3' }, ...copies })).status).toBe(400);
+    expect((await put({ path: '/e', options: {} })).status).toBe(400); // no multiPv
+    expect((await put({ path: '/e', options: {}, multiPv: 1 })).status).toBe(400);
     expect(scheduler.setEngine).not.toHaveBeenCalled();
     expect((await put({ path: '/e', options: { Style: 'Risky' }, ...copies, extra: 1 })).status).toBe(204);
     expect(scheduler.setEngine.mock.calls).toEqual([[{ path: '/e', options: { Style: 'Risky' }, ...copies }]]);
@@ -275,24 +275,12 @@ describe('admin routes', () => {
   it('validates the Passes', async () => {
     const { agent, scheduler } = setup();
     await login(agent);
-    for (const ms of [
-      50,
-      'x',
-      undefined,
-      [50, null],
-      [0, null, null],
-      [-1, null, null],
-      [1e300, null, null],
-      [null, 50, null],
-      [50, 50, null],
-      [50, null, 40],
-      [50, 1.5, null],
-    ]) {
-      expect((await agent.put('/api/admin/passes').send({ ms })).status).toBe(400);
+    for (const on of [true, 'x', undefined, [true], [true, true, true], [1, 0], [50, null, 900]]) {
+      expect((await agent.put('/api/admin/passes').send({ on })).status).toBe(400);
     }
-    await agent.put('/api/admin/passes').send({ ms: [50, null, 900] });
-    await agent.put('/api/admin/passes').send({ ms: null });
-    expect(scheduler.setPasses.mock.calls).toEqual([[[50, null, 900]], [null]]);
+    await agent.put('/api/admin/passes').send({ on: [false, true] });
+    await agent.put('/api/admin/passes').send({ on: null });
+    expect(scheduler.setPasses.mock.calls).toEqual([[[true, false, true]], [null]]);
   });
 
   it('requeues and discards Dead-letter queue entries', async () => {
@@ -378,7 +366,8 @@ describe('admin routes', () => {
       engineRunning: false,
       copies: { main: { state: 'up', restarts: 2 }, multi: { state: 'up', restarts: 1 } },
       timing: [],
-      passesMs: DEFAULT_PASSES_MS,
+      passes: DEFAULT_PASSES,
+      passNodes: [1e6, 1e7, 1e8],
       running: null,
       queue: { current: [], backfill: 0, deferred: [], deep: [] },
       passCounts: [],

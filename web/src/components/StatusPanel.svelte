@@ -2,7 +2,8 @@
   import type { DeadJob, EvictedJob, Eviction } from '$shared/queue';
   import type { Snapshot } from '$shared/types';
   import type { AdminStatus } from '$lib/admin-api';
-  import { boardIndex, formatJobTime, formatPasses } from '$shared/admin-form';
+  import { boardIndex, formatPasses } from '$shared/admin-form';
+  import { formatNodes } from '$shared/passes';
   import { formatLine } from '$lib/format';
   import { archiveHash, boardHash } from '$shared/route';
 
@@ -32,7 +33,6 @@
   const deferred = $derived(snap?.queue.deferred ?? status.queue.deferred);
   const REASON: Record<Eviction, string> = {
     stale: 'its Board moved on',
-    live: 'another live position waited',
     backfill: 'a live position waited',
     upgrade: 'a shorter Pass waited, an Event went live, or its Pass was turned off',
   };
@@ -49,15 +49,17 @@
   const sec = (ms: number) => (ms / 1000).toFixed(1);
   const timings = $derived(status.timing.map((t, k) => ({ t, k })).filter(({ t }) => t.jobs + t.provisional > 0));
   const elapsed = $derived(search ? now - search.startedAt : null);
-  const jobMs = $derived(status.running ? (status.passesMs?.[status.running.pass] ?? null) : null);
-  // One string: Svelte drops the space at the start of an {#if} block ("4.0 sof 15 s").
+  const budget = $derived(status.running ? (status.passNodes[status.running.pass] ?? null) : null);
+  const nodes = $derived(search?.nodes ?? null);
+  // One string: Svelte drops the space at the start of an {#if} block.
   const runLabel = $derived(
     [
       `depth ${search?.depth ?? '–'}${search?.multi ? ` (Lines ${search.multi.depth})` : ''}`,
-      `${elapsed === null ? '–' : `${sec(elapsed)} s`}${jobMs ? ` of ${jobMs / 1000} s` : ''}`,
+      `${nodes === null ? '–' : formatNodes(nodes)}${budget ? ` of ${formatNodes(budget)} nodes` : ''}`,
+      elapsed === null ? '–' : `${sec(elapsed)} s`,
     ].join(' · '),
   );
-  const progress = $derived(elapsed === null || !jobMs ? null : Math.min(100, (100 * elapsed) / jobMs));
+  const progress = $derived(nodes === null || !budget ? null : Math.min(100, (100 * nodes) / budget));
   const held = $derived(
     !status.deepHeld
       ? null
@@ -164,12 +166,11 @@
       {/if}
     </p>
     <p class="muted">
-      Set {status.passesMs?.[k] ? formatJobTime(status.passesMs[k]) : 'off'} · over {t.jobs} Jobs ({t.provisional} stopped
-      early)
+      Budget {formatNodes(status.passNodes[k] ?? 0)} nodes · over {t.jobs} Jobs ({t.provisional} stopped early)
     </p>
   {:else}
     <p>No Jobs yet</p>
-    <p class="muted">Passes {formatPasses(status.passesMs)}</p>
+    <p class="muted">{formatPasses(status.passes, status.passNodes)}</p>
   {/each}
 </article>
 

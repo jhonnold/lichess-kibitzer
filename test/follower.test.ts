@@ -16,10 +16,8 @@ import { archiveIndex } from '../shared/archive.js';
 import { val } from './helpers/metric.js';
 import { ReplaySource } from './helpers/replay-source.js';
 import { engineConfig } from '../shared/engine-config.js';
-import type * as T from '../shared/types.js';
 
 /** A single Pass of `ms` (null: unset, the Queue idles). */
-const one = (ms: number | null): T.PassesMs | null => (ms === null ? null : [ms, null, null]);
 
 const FAKE = fileURLToPath(new URL('./fixtures/fake-uci.mjs', import.meta.url));
 const T0 = 1_700_000_000_000;
@@ -71,6 +69,7 @@ function build(s: SiteState) {
     launch: () => Engine.start(process.execPath, { args: [FAKE, '--ply-score'] }),
     source: (id) => (sourceIds.push(id), new ReplaySource([])),
     now: () => t,
+    passNodes: [15_000, 150_000, 1_500_000], // 15 ms on the fake engine
   });
   const h = new Site(s, sc, {
     lichess: { fetchEvent, fetchRound: async (id) => roundInfo(id), fetchRoundPgn },
@@ -148,7 +147,7 @@ beforeEach(async () => {
     return cancels.at(-1)!;
   });
   site = new SiteState(store);
-  site.setPasses(one(15));
+  site.setPasses([true, false, false]);
   ({ sc: sched, h: hub } = build(site));
 });
 afterEach(async () => {

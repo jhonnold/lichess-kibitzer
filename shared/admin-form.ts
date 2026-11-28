@@ -1,26 +1,11 @@
-import { passesError } from './passes.js';
-import type { PassesMs } from './types.js';
+import { formatNodes, type PassNodes } from './passes.js';
+import type { PassesOn } from './types.js';
 
-/** Seconds typed in the Admin form → ms; null when not a positive number. */
-export function jobTimeMs(seconds: string): number | null {
-  const ms = Math.round(Number(seconds) * 1000);
-  return seconds.trim() !== '' && Number.isFinite(ms) && ms > 0 ? ms : null;
-}
-
-export const formatJobTime = (ms: number | null): string =>
-  ms === null ? 'unset — the Queue is idle' : `${ms / 1000} s`;
-
-/** The three Pass fields (seconds; blank Pass 2 or 3 = off) → ms, or why not. */
-export function passesMs(seconds: readonly [string, string, string]): PassesMs | string {
-  const ms = seconds.map((s, k) => (k > 0 && s.trim() === '' ? null : jobTimeMs(s)));
-  if (ms[0] === null) return 'Pass 1: enter seconds > 0';
-  if (ms.some((m, k) => m === null && seconds[k].trim() !== '')) return 'Enter seconds > 0, or leave Pass 2 / 3 blank';
-  return passesError(ms, Infinity) ?? (ms as PassesMs);
-}
-
-/** '1 s · 10 s · 100 s', with 'off' for a skipped Pass. */
-export const formatPasses = (p: PassesMs | null): string =>
-  p === null ? formatJobTime(null) : p.map((ms) => (ms === null ? 'off' : formatJobTime(ms))).join(' · ');
+/** 'Pass 1 1M · Pass 2 10M · Pass 3 off' (nodes), or that the Queue is idle. */
+export const formatPasses = (p: PassesOn | null, nodes: PassNodes): string =>
+  p === null
+    ? 'unset — the Queue is idle'
+    : p.map((on, k) => `Pass ${k + 1} ${on ? formatNodes(nodes[k]!) : 'off'}`).join(' · ');
 
 /** The part of an Admin Event block these helpers read. */
 export type EvBlock = {

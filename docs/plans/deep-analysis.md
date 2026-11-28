@@ -137,6 +137,9 @@ None.
 
 ## As built
 
+- Later, node budgets replaced the Pass times ([search-passes.md](./search-passes.md), As built): a deep Job is
+  `go nodes 100000000` on Hash 512 MB, and Pass 3 is on or off, not a time. The `ms` rules below now read `nodes`.
+
 How the stack differs from the plan above (source: the layer reports and reviews).
 
 - **Rollover of a new Event** only looks after the last finished Round: current = the last due Round after it, else none until the next one is due. A Round stuck unfinished before a finished one is never made current; the import picks it up once it finishes.

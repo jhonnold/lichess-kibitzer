@@ -3,7 +3,7 @@ import { Router, type NextFunction, type Request, type Response } from 'express'
 import type {
   EngineConfig,
   EngineRole,
-  PassesMs,
+  PassesOn,
   Player,
   QueueView,
   RegisteredEvent,
@@ -14,7 +14,7 @@ import type { DeadJob, EvictedJob, Job } from '../../shared/queue.js';
 import type { JobTiming } from '../../shared/timing.js';
 import { COPY_OPTIONS, MAX_MULTI_PV } from '../../shared/engine-config.js';
 import { isLichessId } from '../../shared/archive.js';
-import { passesError } from '../../shared/passes.js';
+import { passesOf, type PassNodes } from '../../shared/passes.js';
 import { probeEngine } from '../engine/engine.js';
 import type { UciOption } from '../engine/uci-parser.js';
 import { IDLE, type FollowStatus } from '../follower.js';
@@ -26,7 +26,6 @@ import type { DeepHeld, DeepProgress, EngineState, Scheduler } from '../schedule
 
 export const COOKIE = 'kibitzer_admin';
 const MAX_AGE_MS = 7 * 24 * 3600_000;
-const MAX_JOB_MS = 3600_000; // keeps `go movetime` a plain integer
 
 export interface AdminDeps {
   state: SiteState;
@@ -45,6 +44,7 @@ export interface AdminDeps {
     | 'timing'
     | 'evictions'
     | 'passCounts'
+    | 'passNodes'
     | 'requestDeep'
     | 'cancelDeep'
     | 'deep'
@@ -78,7 +78,8 @@ export interface AdminStatus {
   engineRunning: boolean; // the main copy
   copies: Record<EngineRole, { state: EngineState; restarts: number }>;
   timing: JobTiming[]; // per Pass (index = Pass)
-  passesMs: PassesMs | null;
+  passes: PassesOn | null;
+  passNodes: PassNodes; // node budget of each Pass (index = Pass)
   running: Job | null; // carries its tourId
   queue: QueueView;
   passCounts: number[]; // waiting Jobs per Pass (index = Pass)
@@ -93,7 +94,6 @@ export interface AdminStatus {
 const isObj = (x: unknown): x is Record<string, unknown> => typeof x === 'object' && x !== null;
 const intIn = (x: unknown, min: number, max: number) =>
   Number.isInteger(x) && (x as number) >= min && (x as number) <= max;
-const isCopy = (c: unknown) => isObj(c) && intIn(c.threads, 1, 1024) && intIn(c.hash, 1, 1 << 24);
 const h = (s: string) => createHash('sha256').update(s).digest();
 const same = (a: string, b: string) => timingSafeEqual(h(a), h(b));
 /** Admin text that goes onto a UCI command line: a CR/LF would inject a second command. */
@@ -166,29 +166,19 @@ export function adminRouter(deps: AdminDeps): Router {
     res.sendStatus(204);
   });
   r.put('/config', (req, res) => {
-    const { path, options, main, multi } = req.body ?? {};
+    const { path, options, multiPv } = req.body ?? {};
     const ok =
       typeof path === 'string' &&
       path &&
       isObj(options) &&
       Object.entries(options).every(([k, v]) => k && oneLine(k) && oneLine(v) && !COPY_OPTIONS.includes(k)) &&
-      isCopy(main) &&
-      isCopy(multi) &&
-      intIn(multi.multiPv, 2, MAX_MULTI_PV);
+      intIn(multiPv, 2, MAX_MULTI_PV);
     if (!ok)
       return void res.status(400).json({
-        error:
-          'expected { path, options: { name: value } (no Threads/Hash/MultiPV), main: { threads, hash }, ' +
-          `multi: { threads, hash, multiPv: 2-${MAX_MULTI_PV} } }`,
+        error: `expected { path, options: { name: value } (no ${COPY_OPTIONS.join('/')}), multiPv: 2-${MAX_MULTI_PV} }`,
       });
-    const copy = (c: { threads: number; hash: number }) => ({ threads: c.threads, hash: c.hash });
     scheduler
-      .setEngine({
-        path,
-        options: options as Record<string, string>,
-        main: copy(main),
-        multi: { ...copy(multi), multiPv: multi.multiPv },
-      })
+      .setEngine({ path, options: options as Record<string, string>, multiPv })
       .then(() => res.sendStatus(204), fail(res));
   });
   /** Add an Event (several are followed at once): from then on its Follower picks its Current Round. */
@@ -216,10 +206,11 @@ export function adminRouter(deps: AdminDeps): Router {
     res.sendStatus(site.setPrimary(tourId) ? 204 : 404);
   });
   r.put('/passes', (req, res) => {
-    const ms: unknown = req.body?.ms;
-    const error = ms === null ? null : passesError(ms, MAX_JOB_MS);
-    if (error) return void res.status(400).json({ error: `expected { ms: [n, n | null, n | null] | null }: ${error}` });
-    scheduler.setPasses(ms as PassesMs | null).then(() => res.sendStatus(204), fail(res));
+    const on: unknown = req.body?.on;
+    const passes = on === null ? null : passesOf(on);
+    if (on !== null && !passes)
+      return void res.status(400).json({ error: 'expected { on: [Pass 2: boolean, Pass 3: boolean] | null }' });
+    scheduler.setPasses(passes).then(() => res.sendStatus(204), fail(res));
   });
   r.put('/event/:tourId/tracked', (req, res) => {
     const { tourId } = req.params;
@@ -307,7 +298,8 @@ export function adminRouter(deps: AdminDeps): Router {
         multi: { state: scheduler.copyState('multi'), restarts: scheduler.copyRestarts('multi') },
       },
       timing: scheduler.timing,
-      passesMs: state.settings.passesMs,
+      passes: state.settings.passes,
+      passNodes: scheduler.passNodes,
       running: scheduler.running,
       queue: state.queue,
       passCounts: scheduler.passCounts,

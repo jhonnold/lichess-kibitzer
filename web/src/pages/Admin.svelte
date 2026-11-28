@@ -1,14 +1,14 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
   import { changedOptions, initialValues, type UciOption } from '$shared/engine-form';
-  import { COPY_OPTIONS, DEFAULT_COPY, DEFAULT_MULTI_PV, MAX_MULTI_PV } from '$shared/engine-config';
+  import { COPY_OPTIONS, DEFAULT_MULTI_PV, MAX_MULTI_PV } from '$shared/engine-config';
   import type { EngineConfig } from '$shared/types';
   import { adminApi, ApiError, getStatus, type AdminStatus, type Probe } from '$lib/admin-api';
   import { session } from '$lib/admin.svelte';
   import StatusPanel from '../components/StatusPanel.svelte';
   import type { LiveStore } from '$lib/live.svelte';
   import type { DeadJob } from '$shared/queue';
-  import { formatPasses, mergeForms, passesMs } from '$shared/admin-form';
+  import { formatPasses, mergeForms } from '$shared/admin-form';
   import { defaultTopN } from '$shared/events';
   import { estimatedLoad } from '$shared/timing';
   import AdminEvent from '../components/AdminEvent.svelte';
@@ -25,12 +25,9 @@
   let path = $state('');
   let config: Record<string, string> = {};
   let engineName = $state('');
-  let options = $state<UciOption[]>([]); // the shared ones: not Threads/Hash/MultiPV
-  let limits = $state<Record<string, UciOption | undefined>>({}); // the engine's Threads/Hash/MultiPV spins
-  let copies = $state<Pick<EngineConfig, 'main' | 'multi'>>({
-    main: { ...DEFAULT_COPY },
-    multi: { ...DEFAULT_COPY, multiPv: DEFAULT_MULTI_PV },
-  });
+  let options = $state<UciOption[]>([]); // the shared ones: not COPY_OPTIONS
+  let maxMultiPv = $state<number | undefined>(undefined); // the engine's MultiPV spin max
+  let multiPv = $state(DEFAULT_MULTI_PV);
   let values = $state<Record<string, string>>({});
   let saved = $state(false);
   let status = $state<AdminStatus | null>(null);
@@ -40,10 +37,8 @@
   let rounds: Record<string, string> = {}; // Current Round each Event's forms were filled from
   let gen = 0; // bumped by refresh(): a poll that started before it is stale and dropped
   let addTopN = $state(''); // the add-Event form: empty = the server's default
-  // A cleared number input binds null; the fields start from the saved Passes, so changing one keeps the others.
-  const passSeconds = $state<(string | number | null)[]>(['', '', '']);
-  const passFields = (p: AdminStatus['passesMs']) =>
-    (p ?? [null, null, null]).map((ms) => (ms === null ? '' : String(ms / 1000)));
+  // Pass 2 and 3 on/off; they start from the saved Passes (all on when unset).
+  const passOn = $state([true, true]);
 
   /** One action at a time; failures show inline in their section. A 401 means the cookie is gone: back to login. */
   async function run(section: Section, action: () => Promise<void>): Promise<void> {
@@ -105,8 +100,8 @@
     authed = true;
     session.set(true); // the Viewer's Admin controls show from now on
     ({ path, options: config } = s.engine);
-    passFields(s.passesMs).forEach((v, k) => (passSeconds[k] = v));
-    copies = { main: { ...s.engine.main }, multi: { ...s.engine.multi } };
+    [passOn[0], passOn[1]] = s.passes ? [s.passes[1], s.passes[2]] : [true, true];
+    multiPv = s.engine.multiPv;
     await run('engine', probe); // form prefilled with the current (or default) config
   }
   const login = () =>
@@ -129,12 +124,12 @@
   async function probe(): Promise<void> {
     const p = await adminApi<Probe>('POST', '/engine/probe', { path });
     const shared = p.options.filter((o) => !COPY_OPTIONS.includes(o.name));
-    limits = Object.fromEntries(COPY_OPTIONS.map((n) => [n, p.options.find((o) => o.name === n)]));
+    maxMultiPv = p.options.find((o) => o.name === 'MultiPV')?.max;
     [engineName, options, values, saved] = [p.name, shared, initialValues(shared, config), false];
   }
   const save = () =>
     run('engine', async () => {
-      const cfg: EngineConfig = { path, options: changedOptions(options, values), ...$state.snapshot(copies) };
+      const cfg: EngineConfig = { path, options: changedOptions(options, values), multiPv };
       await adminApi('PUT', '/config', cfg);
       [config, saved] = [cfg.options, true];
     });
@@ -150,11 +145,7 @@
   const saveTopN = (t: string) => control('events', 'PUT', `/event/${t}/topn`, { n: Number(topN[t]) }, t);
   const saveTracked = (t: string) =>
     control('events', 'PUT', `/event/${t}/tracked`, { boardIds: $state.snapshot(checked[t]) }, t);
-  const setPasses = () => {
-    const ms = passesMs(passSeconds.map((v) => (v == null ? '' : String(v))) as [string, string, string]);
-    if (typeof ms === 'string') errors.passes = ms;
-    else control('passes', 'PUT', '/passes', { ms });
-  };
+  const setPasses = () => control('passes', 'PUT', '/passes', { on: $state.snapshot(passOn) });
 
   onMount(() => {
     // A valid cookie skips the login form; a 401 here is just "not logged in yet".
@@ -172,7 +163,8 @@
   // live search depth, when it matches the running Job).
   const running = $derived(!!status?.events.some((e) => e.round)); // an engine runs while some Event has a Round
   const evs = $derived(status?.events ?? []);
-  const load = $derived(status ? estimatedLoad(status.tracked, status.passesMs?.[0] ?? null) : null);
+  // From the measured Pass 1 time: a node budget has no fixed time.
+  const load = $derived(status ? estimatedLoad(status.tracked, status.timing[0]?.ms?.p50 ?? null) : null);
   const streams = $derived(evs.filter((e) => e.stream === 'connected').length);
 
   // Any Event's swap, add, remove or Primary change: re-read the status without a reload.
@@ -254,7 +246,7 @@
               <p class={{ warn: load !== null && load >= 0.9 }}>
                 Estimated load <b>{load === null ? '–' : `≈ ${Math.round(load * 100)}%`}</b>
               </p>
-              <p class="muted small">estimate: one move per Board every ~3 min</p>
+              <p class="muted small">estimate: one move per Board every ~3 min, at the measured Pass 1 time</p>
             </article>
             <article>
               <h2>Connections</h2>
@@ -319,19 +311,19 @@
           <section id="admin-passes" class="card">
             <h2 class="title">Search passes</h2>
             <p class="muted">
-              Now <b>{formatPasses(status.passesMs)}</b>. Pass 1 runs right away, Pass 2 in free time. Pass 3 is deep
-              analysis: only for a Board an Admin asks for, and only while no Event is live. Leave Pass 2 or 3 blank to
-              skip it.
+              Now <b>{formatPasses(status.passes, status.passNodes)}</b> (nodes per position, on each copy). Pass 1 runs right
+              away, Pass 2 in free time. Pass 3 is deep analysis: only for a Board an Admin asks for, and only while no Event
+              is live. The budgets are fixed: they are tuned to the Berserk build.
             </p>
             <form class="inline" onsubmit={(e) => (e.preventDefault(), setPasses())}>
-              {#each ['Pass 1', 'Pass 2', 'Pass 3 (deep, on demand)'] as label, k (label)}
-                <label class="field">
-                  <span>{label}</span>
-                  <input type="number" min="0.1" step="0.1" placeholder="Seconds" bind:value={passSeconds[k]} />
+              {#each ['Pass 2', 'Pass 3 (deep, on demand)'] as label, k (label)}
+                <label class="check">
+                  <input type="checkbox" bind:checked={passOn[k]} />
+                  {label}
                 </label>
               {/each}
               <button disabled={busy}>Set</button>
-              <button type="button" disabled={busy} onclick={() => control('passes', 'PUT', '/passes', { ms: null })}>
+              <button type="button" disabled={busy} onclick={() => control('passes', 'PUT', '/passes', { on: null })}>
                 Unset
               </button>
             </form>
@@ -352,32 +344,18 @@
             <form onsubmit={(e) => (e.preventDefault(), save())}>
               <p class="label">{engineName}</p>
               <div class="options">
-                <p class="label span">Main line: MultiPV 1, sets the eval, accuracy and marks</p>
-                <label class="field">
-                  <span>Threads</span>
-                  <input type="number" min="1" max={limits.Threads?.max} required bind:value={copies.main.threads} />
-                </label>
-                <label class="field">
-                  <span>Hash (MB)</span>
-                  <input type="number" min="1" max={limits.Hash?.max} required bind:value={copies.main.hash} />
-                </label>
-                <p class="label span">Lines: a second copy of the engine, for the other moves</p>
-                <label class="field">
-                  <span>Threads</span>
-                  <input type="number" min="1" max={limits.Threads?.max} required bind:value={copies.multi.threads} />
-                </label>
-                <label class="field">
-                  <span>Hash (MB)</span>
-                  <input type="number" min="1" max={limits.Hash?.max} required bind:value={copies.multi.hash} />
-                </label>
+                <p class="label span">
+                  Main line: MultiPV 1, sets the eval, accuracy and marks. Lines: a second copy of the engine, for the
+                  other moves. Both run Threads 1, SoftNodes, and each Pass's Hash (8 / 64 / 512 MB).
+                </p>
                 <label class="field">
                   <span>MultiPV</span>
                   <input
                     type="number"
                     min="2"
-                    max={Math.min(MAX_MULTI_PV, limits.MultiPV?.max ?? MAX_MULTI_PV)}
+                    max={Math.min(MAX_MULTI_PV, maxMultiPv ?? MAX_MULTI_PV)}
                     required
-                    bind:value={copies.multi.multiPv}
+                    bind:value={multiPv}
                   />
                 </label>
                 <p class="label span">Options of both copies</p>

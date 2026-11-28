@@ -114,6 +114,7 @@ const boot = async () => {
         if (roundId === ROUND_B) all.updates.forEach((u) => void (u.gameId = IDS_B[IDS.indexOf(u.gameId)]));
         return (src = srcOf[roundId] = all);
       },
+      passNodes: [5000, 10_000, 20_000], // 5, 10 and 20 ms on the fake engine
     },
     app: { sse: { throttleMs: 20 } },
     lichess: {
@@ -193,7 +194,7 @@ describe('live analysis over SSE', () => {
       expect(srv.state.snapshot()).toMatchObject({ event: null, round: null });
       expect([srv.scheduler.engine, existsSync(logFile)]).toEqual([null, false]); // Idle: no engine process ever spawned
 
-      await admin('PUT', '/passes', { ms: null }); // job time unset: the Queue idles
+      await admin('PUT', '/passes', { on: null }); // Passes unset: the Queue idles
       await track();
       await vi.waitFor(() => expect(c.events.at(-1)?.type).toBe('queue'), WAIT);
       const snap = await freshSnapshot();
@@ -204,7 +205,7 @@ describe('live analysis over SSE', () => {
       replay();
       expect(readLog().filter((l) => l.startsWith('go'))).toEqual([]);
 
-      await admin('PUT', '/passes', { ms: [5, null, null] });
+      await admin('PUT', '/passes', { on: [false, false] });
       await vi.waitFor(() => expect(positions().length).toBeGreaterThanOrEqual(2), WAIT);
       const latest = (id: string) => src.updates.findLast((u) => u.gameId === id)!.uci.join(' ');
       expect(new Set(positions().slice(0, 2))).toEqual(
@@ -250,7 +251,7 @@ describe('live analysis over SSE', () => {
   it(
     'a restart resumes the Current Round and finishes its evals',
     async () => {
-      await admin('PUT', '/passes', { ms: [5, null, null] });
+      await admin('PUT', '/passes', { on: [false, false] });
       await track();
       replay();
       await vi.waitFor(
@@ -286,7 +287,7 @@ describe('live analysis over SSE', () => {
     'two Events over SSE: each stream sees only its Boards; the Archive hides both Current Rounds',
     async () => {
       const url = `http://127.0.0.1:${srv.port}/api/events`;
-      await admin('PUT', '/passes', { ms: [5, null, null] });
+      await admin('PUT', '/passes', { on: [false, false] });
       await admin('POST', '/event', { link: 'A', topN: 2 });
       await admin('POST', '/event', { link: 'B', topN: 2 });
       const a = await sse(`${url}?tour=${TOUR_A}`);
@@ -363,7 +364,7 @@ describe('live analysis over SSE', () => {
     'imports a finished Event into the Archive, every Board; an Admin deep-analyses an archived Board',
     async () => {
       const c = await sse(`http://127.0.0.1:${srv.port}/api/events`);
-      await admin('PUT', '/passes', { ms: [5, null, 20] });
+      await admin('PUT', '/passes', { on: [false, true] });
       await admin('POST', '/event', { link: 'F' });
       type Listed = { tourId: string; rounds: { roundId: string; boards: number }[] }[];
       const listed = async () =>
@@ -388,7 +389,9 @@ describe('live analysis over SSE', () => {
         expect([st.deep, st.deepHeld]).toEqual([[], null]);
       }, WAIT);
       const after = await archived();
-      expect(after.boards[1].plies.map((p) => [p.eval?.kind, p.eval?.ms])).toEqual(Array(5).fill(['complete', 20]));
+      expect(after.boards[1].plies.map((p) => [p.eval?.kind, p.eval?.nodes])).toEqual(
+        Array(5).fill(['complete', 20_000]),
+      );
       expect(after.boards[0].plies.every((p) => p.eval === null)).toBe(true); // only that Board
       const deepFrames = c.events.flatMap((e) => (e.type === 'queue' ? [e.queue.deep] : []));
       expect(deepFrames).toContainEqual([{ boardId: 'pastG102', left: 5, total: 5 }]); // site-wide, on every stream

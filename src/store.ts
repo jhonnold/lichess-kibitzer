@@ -3,8 +3,10 @@ import { dirname, join } from 'node:path';
 import { isLichessId, roundMeta, type RoundMeta } from '../shared/archive.js';
 import { migrateEngine } from '../shared/engine-config.js';
 import {
-  DEFAULT_PASSES_MS,
+  DEFAULT_PASSES,
   type DeadJob,
+  type DeepRequest,
+  type PassesOn,
   type PersistedEvent,
   type PersistedRound,
   type PersistedState,
@@ -64,9 +66,20 @@ async function readJson(path: string): Promise<unknown | null> {
   }
 }
 
-/** A version 5 state file, or null when malformed. */
+/** A version 6 state file, or null when malformed. */
+function parseV6(data: Record<string, unknown>): PersistedState | null {
+  if (!isObj(data.settings) || (data.settings.passes !== null && !Array.isArray(data.settings.passes))) return null;
+  return deepOk(data) ? parseEvents(data) : null;
+}
+
+/** A version 5 state file as version 6, or null when malformed. */
 function parseV5(data: Record<string, unknown>): PersistedState | null {
-  const deep = data.deep;
+  const state = deepOk(data) ? parseV4(data) : null;
+  return state && { ...state, deep: data.deep as DeepRequest[] };
+}
+
+/** Whether data.deep is a well-formed list of deep requests. */
+function deepOk(data: Record<string, unknown>): boolean {
   const num = (x: unknown) => typeof x === 'number' && Number.isFinite(x);
   const ok = (d: unknown) =>
     isObj(d) &&
@@ -76,30 +89,32 @@ function parseV5(data: Record<string, unknown>): PersistedState | null {
     [d.board, d.at, d.total].every(num) &&
     Array.isArray(d.left) &&
     d.left.every((p) => Number.isInteger(p) && (p as number) >= 0);
-  if (!Array.isArray(deep) || !deep.every(ok)) return null;
-  return parseV4(data) && (data as unknown as PersistedState);
+  return Array.isArray(data.deep) && data.deep.every(ok);
 }
 
-/** A version 4 state file as version 5 (no deep requests), or null when malformed. */
+/** A version 4 state file as version 6 (no deep requests), or null when malformed. Its Pass times become on/off: a
+ *  Pass with a time is on. */
 function parseV4(data: Record<string, unknown>): PersistedState | null {
   if (!isObj(data.settings) || (data.settings.passesMs !== null && !Array.isArray(data.settings.passesMs))) return null;
+  const { passesMs, ...rest } = data.settings as Record<string, unknown> & { passesMs: (number | null)[] | null };
+  const passes: PassesOn | null = passesMs && [true, passesMs[1] != null, passesMs[2] != null];
   const state = parseEvents(data);
-  return state && { ...state, version: 5, deep: [] };
+  return state && { ...state, version: 6, settings: { ...(rest as Omit<SiteSettings, 'passes'>), passes }, deep: [] };
 }
 
-/** Version 3 settings (a job time) as version 4 and later: a set job time becomes the default Passes, unset stays unset. */
+/** Version 3 settings (a job time) as version 6: a set job time becomes the default Passes, unset stays unset. */
 function passesOf(settings: Record<string, unknown>): SiteSettings {
   const { jobTimeMs, ...rest } = settings;
-  return { ...(rest as Omit<SiteSettings, 'passesMs'>), passesMs: jobTimeMs === null ? null : [...DEFAULT_PASSES_MS] };
+  return { ...(rest as Omit<SiteSettings, 'passes'>), passes: jobTimeMs === null ? null : [...DEFAULT_PASSES] };
 }
 
-/** A version 3 state file as version 5, or null when malformed. */
+/** A version 3 state file as version 6, or null when malformed. */
 function parseV3(data: Record<string, unknown>): PersistedState | null {
   const state = parseEvents(data);
-  return state && { ...state, version: 5, settings: passesOf(data.settings as Record<string, unknown>), deep: [] };
+  return state && { ...state, version: 6, settings: passesOf(data.settings as Record<string, unknown>), deep: [] };
 }
 
-/** The events and primary of a version 3, 4 or 5 state file (cast as version 5), or null when malformed. */
+/** The events and primary of a version 3-6 state file (cast as version 6), or null when malformed. */
 function parseEvents(data: Record<string, unknown>): PersistedState | null {
   if (!isObj(data.settings) || !Array.isArray(data.events)) return null;
   if (data.primary !== null && typeof data.primary !== 'string') return null;
@@ -111,7 +126,7 @@ function parseEvents(data: Record<string, unknown>): PersistedState | null {
   return data as unknown as PersistedState;
 }
 
-/** A version 2 state file as version 5, or null when malformed. An Event becomes the one entry and the Primary; Idle
+/** A version 2 state file as version 6, or null when malformed. An Event becomes the one entry and the Primary; Idle
  *  becomes no entries, and its topN is dropped (the in-memory default applies to the next Event). */
 function parseV2(data: Record<string, unknown>): PersistedState | null {
   if (!isObj(data.settings) || !Array.isArray(data.dead)) return null;
@@ -132,11 +147,11 @@ function parseV2(data: Record<string, unknown>): PersistedState | null {
         },
       ]
     : [];
-  return { version: 5, settings: passesOf(site), primary: event?.tourId ?? null, events, deep: [] };
+  return { version: 6, settings: passesOf(site), primary: event?.tourId ?? null, events, deep: [] };
 }
 
 export interface DataStore {
-  load(): Promise<PersistedState | null>; // always version 5 (2, 3 and 4 migrated); null: missing, or version 1 (discarded, logged once)
+  load(): Promise<PersistedState | null>; // always version 6 (2-5 migrated); null: missing, or version 1 (discarded, logged once)
   save(s: PersistedState): Promise<void>;
   loadRound(tourId: string, roundId: string): Promise<Round | null>; // null: missing
   saveRound(r: Round): Promise<void>; // coalesced per file
@@ -182,11 +197,11 @@ export function dataStore(file = process.env.DATA_FILE || DEFAULT_DATA_FILE): Da
         return null;
       }
       const parse = isObj(data)
-        ? { 5: parseV5, 4: parseV4, 3: parseV3, 2: parseV2 }[data.version as number]
+        ? { 6: parseV6, 5: parseV5, 4: parseV4, 3: parseV3, 2: parseV2 }[data.version as number]
         : undefined;
       const state = parse?.(data as Record<string, unknown>) ?? null;
       if (!state) throw new Error(`${file}: not a lichess-kibitzer state file`);
-      const engine = state.settings.engine && migrateEngine(state.settings.engine); // pre-copies configs
+      const engine = state.settings.engine && migrateEngine(state.settings.engine); // older config shapes
       return { ...state, settings: { ...state.settings, engine } };
     },
     save: writeState,

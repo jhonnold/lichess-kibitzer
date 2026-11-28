@@ -29,13 +29,10 @@ export interface DeadJob {
 
 export const MAX_CRASHES = 3;
 
-/** A running live Job gets at least this long (capped at the job time) before another live position evicts it. */
-export const MIN_LIVE_SLICE_MS = 3000;
-
-/** Why a running Job is stopped early. stale: its Board moved on; live: another live position waits and the slice is
- *  up; backfill: a live position waits; upgrade: a deepening Job (Pass ≥ 1) gives way to a lower Pass, or its Pass is
- *  no longer allowed (an Event went live). */
-export type Eviction = 'stale' | 'live' | 'backfill' | 'upgrade';
+/** Why a running Job is stopped early. stale: its Board moved on; backfill: a live position waits; upgrade: a deepening
+ *  Job (Pass ≥ 1) gives way to a lower Pass, or its Pass is no longer allowed (an Event went live). A running live Job
+ *  is never evicted for another live position: Pass 0 is short (1M nodes). */
+export type Eviction = 'stale' | 'backfill' | 'upgrade';
 
 /** A Job that was evicted, for the Admin status page. depth = the eval it kept (null: none). */
 export interface EvictedJob {
@@ -126,9 +123,9 @@ export class Queue {
     return job;
   }
 
-  /** Whether to stop the running Job now, and why; null = let it run. elapsedMs = how long it has run; Jobs above maxPass
-   *  may not run. A deep Job gives way (upgrade) to any regular Job that may run. */
-  preempt(running: Job, elapsedMs: number, sliceMs: number, maxPass = Infinity): Eviction | null {
+  /** Whether to stop the running Job now, and why; null = let it run. Jobs above maxPass may not run. A deep Job gives
+   *  way (upgrade) to any regular Job that may run. */
+  preempt(running: Job, maxPass = Infinity): Eviction | null {
     if (running.deep)
       return running.pass > maxPass || [...this.jobs.values()].some((j) => j.pass <= maxPass) ? 'upgrade' : null;
     if (running.tier === 'current' && this.latest.get(running.boardId)?.ply !== running.ply) return 'stale';
@@ -136,19 +133,12 @@ export class Queue {
     if (running.pass > 0)
       return running.pass > maxPass || waiting.some((j) => j.pass < running.pass) ? 'upgrade' : null;
     if (!waiting.some((j) => j.pass === 0 && j.tier === 'current')) return null;
-    if (running.tier === 'backfill') return 'backfill';
-    return elapsedMs >= sliceMs ? 'live' : null;
+    return running.tier === 'backfill' ? 'backfill' : null;
   }
 
   /** Put a Job back (routing as in place()), for its own Pass. false = dropped or already queued or dead. */
   requeue(job: Job, now: number): boolean {
     return this.add(job, now);
-  }
-
-  /** A live Job evicted for another live position: to the top of backfill, though it is still its Board's latest ply.
-   *  false = dropped or already queued or dead. */
-  evict(job: Job, now: number): boolean {
-    return this.add({ ...job, tier: 'backfill', since: now }, now);
   }
 
   /** The running Job crashed the engine: requeue, or move to the Dead-letter queue on the MAX_CRASHES-th crash. */

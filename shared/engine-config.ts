@@ -1,45 +1,44 @@
-import type { EngineConfig, EngineCopy, EngineRole } from './types.js';
+import type { EngineConfig, EngineRole } from './types.js';
 
-/** UCI options each copy sets from its own settings, never from the shared EngineConfig.options. */
-export const COPY_OPTIONS: readonly string[] = ['Threads', 'Hash', 'MultiPV'];
-export const DEFAULT_COPY: EngineCopy = { threads: 1, hash: 1024 };
+/** UCI options the Kibitzer sets itself, never from the shared EngineConfig.options: Threads 1 and SoftNodes on at
+ *  launch, Hash per search (from its Pass), MultiPV per copy. */
+export const COPY_OPTIONS: readonly string[] = ['Threads', 'Hash', 'MultiPV', 'SoftNodes'];
 export const DEFAULT_MULTI_PV = 5;
 export const MAX_MULTI_PV = 256;
 
-/** A config with default copies (MultiPV `multiPv` for multi). */
+/** A config with the multi copy at MultiPV `multiPv`. */
 export const engineConfig = (
   path: string,
   options: Record<string, string> = {},
   multiPv = DEFAULT_MULTI_PV,
-): EngineConfig => ({
-  path,
-  options,
-  main: { ...DEFAULT_COPY },
-  multi: { ...DEFAULT_COPY, multiPv },
-});
+): EngineConfig => ({ path, options, multiPv });
 
 const int = (s: string | undefined, min: number, fallback: number): number => {
   const n = Number(s);
   return Number.isInteger(n) && n >= min ? n : fallback;
 };
 
-/** A config saved before per-copy settings ({ path, options }, Threads/Hash/MultiPV among the options): those keys move
- *  into both copies (MultiPV only into multi, and only when 2 or more). A current config is returned as is. */
-export function migrateEngine(cfg: EngineConfig | { path: string; options: Record<string, string> }): EngineConfig {
-  if ('main' in cfg && 'multi' in cfg) return cfg;
-  const { Threads, Hash, MultiPV, ...options } = cfg.options;
-  const copy = { threads: int(Threads, 1, DEFAULT_COPY.threads), hash: int(Hash, 1, DEFAULT_COPY.hash) };
-  return { path: cfg.path, options, main: copy, multi: { ...copy, multiPv: int(MultiPV, 2, DEFAULT_MULTI_PV) } };
+type Saved =
+  | EngineConfig
+  | { path: string; options: Record<string, string>; multi: { multiPv: number } } // per-copy Threads/Hash (v5)
+  | { path: string; options: Record<string, string> }; // before per-copy settings: MultiPV among the options
+
+/** A saved config in the current shape: per-copy Threads and Hash are dropped (both are fixed now), and a MultiPV among
+ *  the options of a config saved before per-copy settings becomes the multi copy's (only when 2 or more). */
+export function migrateEngine(cfg: Saved): EngineConfig {
+  if ('multiPv' in cfg) return cfg;
+  if ('multi' in cfg) return { path: cfg.path, options: cfg.options, multiPv: cfg.multi.multiPv };
+  const options = Object.fromEntries(Object.entries(cfg.options).filter(([k]) => !COPY_OPTIONS.includes(k)));
+  return { path: cfg.path, options, multiPv: int(cfg.options.MultiPV, 2, DEFAULT_MULTI_PV) };
 }
 
-/** What one copy sends after `uci`, in order: the shared options, then its Threads and Hash, then MultiPV last (1 for
- *  main), so a shared option can never change it. */
+/** What one copy sends after `uci`, in order: the shared options, then Threads 1 and SoftNodes on, then MultiPV last
+ *  (1 for main), so a shared option can never change them. Hash is not sent: each search sets its Pass's. */
 export function copyOptions(cfg: EngineConfig, role: EngineRole): [string, string][] {
-  const own = role === 'main' ? { ...cfg.main, multiPv: 1 } : cfg.multi;
   return [
     ...Object.entries(cfg.options).filter(([k]) => !COPY_OPTIONS.includes(k)),
-    ['Threads', String(own.threads)],
-    ['Hash', String(own.hash)],
-    ['MultiPV', String(own.multiPv)],
+    ['Threads', '1'],
+    ['SoftNodes', 'true'],
+    ['MultiPV', String(role === 'main' ? 1 : cfg.multiPv)],
   ];
 }
