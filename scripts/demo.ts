@@ -5,7 +5,8 @@
  *                                    [--interval 1500] [--data DIR] [--password demo] [--rounds 1] [--swap-in 20]
  *                                    [--poll 2000] [--crash-board N] [--events 1] [--past 0]
  * --passes: the two Passes' node budgets (Pass 1 right away, Pass 2 in free time; the fake engine searches 1000 nodes
- *   per ms); `-` turns Pass 2 off. --deep: deep analysis's node budget per ply (on its own engine pair).
+ *   per ms); `-` turns Pass 2 off. --deep: deep analysis's node budget per ply (default the real one, 100M), on its own
+ *   engine pair, which searches it in about 3 s a ply.
  * One move per --interval ms, round-robin over Boards with moves left (0 = frozen at the initial state).
  * --rounds 0: an Event with no Rounds yet; 2: adds Round 2 (all Boards Upcoming, colours swapped), which the follower
  * swaps in --swap-in seconds after boot (its start is 10 min later); --poll is the follower's poll interval in ms.
@@ -26,7 +27,7 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { parseArgs } from 'node:util';
 import { engineConfig } from '../shared/engine-config.js';
-import type { PassNodes } from '../shared/passes.js';
+import { DEEP_NODES, type PassNodes } from '../shared/passes.js';
 import type { PassesOn } from '../shared/types.js';
 import { SWAP_LEAD_MS } from '../shared/rollover.js';
 import { Engine, probeEngine } from '../src/engine/engine.js';
@@ -42,7 +43,7 @@ const { values: v } = parseArgs({
     boards: { type: 'string', default: '10' },
     top: { type: 'string', default: '8' },
     passes: { type: 'string', default: '300000,1500000' },
-    deep: { type: 'string', default: '6000000' },
+    deep: { type: 'string', default: String(DEEP_NODES) },
     interval: { type: 'string', default: '1500' },
     data: { type: 'string' },
     password: { type: 'string', default: 'demo' },
@@ -296,7 +297,17 @@ const running = await startServer({
       }),
     source,
     passNodes,
-    deepNodes, // deep analysis, on its own pair
+    deepNodes, // deep analysis, on its own pair: about 3 s a ply
+    deepLaunch: (_cfg, role) =>
+      Engine.start(process.execPath, {
+        args: [
+          FAKE,
+          '--legal-pv',
+          '--nps',
+          String(Math.max(1, Math.round(deepNodes / 3000))),
+          ...(role === 'multi' ? ['--offset', '8'] : []),
+        ],
+      }),
   },
   app: { probe: () => probeEngine(process.execPath, { args: [FAKE] }) },
   lichess,

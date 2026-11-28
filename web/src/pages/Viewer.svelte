@@ -15,6 +15,7 @@
   import { session } from '$lib/admin.svelte';
   import { adminApi, ApiError } from '$lib/admin-api';
   import type { ArchiveCtx } from '$shared/archive';
+  import { deepAction, deepSearchAt, type DeepMode } from '$shared/deep';
   import { clockOf } from '$lib/position';
   import type { Color } from '$shared/accuracy';
   import { material } from '$shared/material';
@@ -110,41 +111,45 @@
     if (location.hash !== want) history.replaceState(null, '', want);
   });
 
+  /** The search of that ply of this Board: a deep lane's on it, else the live Job's (each helper checks the ply). */
+  const searchAt = (p: number) => (game && deepSearchAt(snap?.deepSearch, game.id, p)) || (snap?.search ?? null);
   const status = $derived(
     game && view && snap
       ? view.evalPly === null
         ? { state: 'none' as const, text: 'Your moves · no engine' }
-        : statusLine(game, view.evalPly, snap.search, snap.queue)
+        : statusLine(game, view.evalPly, searchAt(view.evalPly), snap.queue)
       : null,
   );
-  // Admin: deep analysis of this Board (any Round: live, or this archived one). The Queue's deep requests are
-  // site-wide; the button shows Cancel while one is pending for this Board.
+  // Admin: deep analysis of this Board (any Round, once the game is over). The Queue's deep requests are site-wide;
+  // the buttons show Stop while one is pending for this Board, Resume and Restart after a partial run.
   const deepReq = $derived(game && snap ? (snap.queue.deep.find((d) => d.boardId === game.id) ?? null) : null);
+  const deep = $derived(game && deepAction(game, !!deepReq, !ctx && game.result === '*'));
   let deepBusy = $state(false);
   let deepError = $state<string | null>(null);
   let deepErrorTimer: ReturnType<typeof setTimeout> | undefined;
-  async function toggleDeep() {
+  /** mode: start (restart) or resume a deep request; null: Stop it. */
+  async function deepRequest(mode: DeepMode | null) {
     const round = snap?.round;
     if (!game || !round || deepBusy) return;
-    const cancel = !!deepReq;
     deepBusy = true;
     deepError = null;
     try {
-      if (cancel) await adminApi('DELETE', `/deep/${game.id}`);
-      else await adminApi('POST', '/deep', { tourId: round.tourId, roundId: round.roundId, boardId: game.id });
+      if (mode === null) await adminApi('DELETE', `/deep/${game.id}`);
+      else await adminApi('POST', '/deep', { tourId: round.tourId, roundId: round.roundId, boardId: game.id, mode });
     } catch (e) {
       const code = e instanceof ApiError ? e.status : 0;
       if (code === 401) session.set(false); // the controls go
+      const msg = e instanceof Error ? e.message : String(e);
       deepError =
         code === 409
-          ? 'Pass 3 is off'
+          ? msg.includes('nothing left')
+            ? 'Every ply is deep-searched already'
+            : 'The game is still on'
           : code === 404
-            ? cancel
+            ? mode === null
               ? 'No deep request for this Board'
               : 'Board not found'
-            : e instanceof Error
-              ? e.message
-              : String(e);
+            : msg;
       clearTimeout(deepErrorTimer);
       deepErrorTimer = setTimeout(() => (deepError = null), 5000);
     } finally {
@@ -152,13 +157,14 @@
     }
   }
   const panel = $derived(
-    game && view && view.evalPly !== null ? panelInfo(game, view.evalPly, snap?.search ?? null) : null,
+    game && view && view.evalPly !== null ? panelInfo(game, view.evalPly, searchAt(view.evalPly)) : null,
   );
-  const bar = $derived(game && view && barScore(game, view.ply, snap?.search ?? null));
+  const bar = $derived(game && view && barScore(game, view.ply, searchAt(view.ply)));
   // The graph's last point shows the running search's score while it is for the latest ply.
+  const latestSearch = $derived(view ? searchAt(view.latest) : null);
   const liveScore = $derived<Score | null>(
-    game && view && snap?.search?.boardId === game.id && snap.search.ply === view.latest
-      ? (snap.search.lines[0]?.score ?? null)
+    game && view && latestSearch?.boardId === game.id && latestSearch.ply === view.latest
+      ? (latestSearch.lines[0]?.score ?? null)
       : null,
   );
   // Only a Live Board's clock on the live Cursor ticks (not in the Archive); `now` is server time.
@@ -429,10 +435,23 @@
             {#if status && (!ctx || status.state === 'deep')}
               <span class="pill {status.state}"><i></i>{status.text}</span>
             {/if}
-            {#if session.admin && layout.chrome && snap.round}
-              <button type="button" class="tool deepBtn" disabled={deepBusy} onclick={toggleDeep}>
-                {deepReq ? 'Cancel deep' : 'Deep analysis'}
-              </button>
+            {#if session.admin && layout.chrome && snap.round && deep}
+              {#if deep === 'stop'}
+                <button type="button" class="tool deepBtn" disabled={deepBusy} onclick={() => deepRequest(null)}>
+                  Stop deep
+                </button>
+              {:else if deep === 'resume'}
+                <button type="button" class="tool deepBtn" disabled={deepBusy} onclick={() => deepRequest('resume')}>
+                  Resume deep
+                </button>
+                <button type="button" class="tool deepBtn" disabled={deepBusy} onclick={() => deepRequest('restart')}>
+                  Restart deep
+                </button>
+              {:else}
+                <button type="button" class="tool deepBtn" disabled={deepBusy} onclick={() => deepRequest('restart')}>
+                  {deep === 'again' ? 'Deep again' : 'Deep analysis'}
+                </button>
+              {/if}
               {#if deepError}<span class="deepError" role="alert">{deepError}</span>{/if}
             {/if}
             {#if game.opening}<p class="opening" title={game.opening}>{game.opening}</p>{/if}
