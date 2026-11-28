@@ -40,7 +40,7 @@ const search: T.SearchInfo = {
 const queue: T.QueueView = { current: [], backfill: 3, deferred: [], deep: [] };
 
 const persisted = (primary: string | null, ...ns: number[]): T.PersistedState => ({
-  version: 6,
+  version: 7,
   deep: [],
   settings: { engine: null, passes: [true, false, false] },
   primary,
@@ -117,7 +117,7 @@ describe('SiteState', () => {
     site.setEngine(engineConfig('p'));
     await site.saved();
     expect(states.at(-1)).toEqual({
-      version: 6,
+      version: 7,
       deep: [],
       settings: { engine: engineConfig('p'), passes: [true, true, false] },
       primary: null,
@@ -179,7 +179,7 @@ describe('SiteState', () => {
     site.setPasses([true, false, true]);
     await site.saved();
     expect(states.at(-1)).toEqual({
-      version: 6,
+      version: 7,
       deep: [],
       settings: { engine: null, passes: [true, false, true] },
       primary: 'T1',

@@ -23,9 +23,9 @@ const outcomes = async (outcome: string, pass = '0') =>
   (await val(jobs, { tier: 'current', pass, outcome })) + (await val(jobs, { tier: 'backfill', pass, outcome }));
 
 /** Passes as search times: ms of each Pass, a null slot off, null unset (the Queue idles). */
-type PassesMs = [number, number | null, number | null];
+type PassesMs = [number, number | null];
 /** A single Pass of `ms` (null: unset, the Queue idles). */
-const one = (ms: number | null): PassesMs | null => (ms === null ? null : [ms, null, null]);
+const one = (ms: number | null): PassesMs | null => (ms === null ? null : [ms, null]);
 /** The node budgets the Scheduler reads, set by on(). */
 let budgets: number[];
 /** Passes in ms as the Scheduler's on/off Passes, setting their budgets: the fake engine searches 1000 nodes per ms. An
@@ -33,7 +33,7 @@ let budgets: number[];
 function on(ms: PassesMs | null): T.PassesOn | null {
   if (!ms) return null;
   ms.forEach((m, k) => (budgets[k] = m === null ? budgets[k - 1]! * 10 : m * 1000));
-  return [true, ms[1] !== null, ms[2] !== null];
+  return [true, ms[1] !== null];
 }
 
 const FAKE = fileURLToPath(new URL('./fixtures/fake-uci.mjs', import.meta.url));
@@ -110,7 +110,7 @@ function setup(
     opts.init,
   );
   state = site.event('T1') ?? site.addEvent(EVENT_T1, opts.topN ?? 3);
-  budgets = [15_000, 150_000, 1_500_000];
+  budgets = [15_000, 150_000];
   site.setPasses(
     on(opts.passesMs !== undefined ? opts.passesMs : one(opts.jobTimeMs === undefined ? 15 : opts.jobTimeMs)),
   );
@@ -307,7 +307,7 @@ describe('Scheduler', () => {
   });
 
   it('evicts a live Job at once when its Board moves, and searches the old position again in full', async () => {
-    setup({ topN: 1, passesMs: [5000, null, null] });
+    setup({ topN: 1, passesMs: [5000, null] });
     await sched.startRound('T1', roundInfo('R1', ['g1']), null);
     src.push(upd('g1', E4.slice(0, 1)));
     await until(() => searching('g1', 1));
@@ -322,7 +322,7 @@ describe('Scheduler', () => {
   });
 
   it('lets a live Job run its budget while another live position waits', async () => {
-    setup({ topN: 2, passesMs: [5000, null, null] });
+    setup({ topN: 2, passesMs: [5000, null] });
     await sched.startRound('T1', roundInfo('R1', ['g1', 'g2']), null);
     await until(() => searching('g1', 0));
     t += 60_000;
@@ -368,7 +368,7 @@ describe('Scheduler', () => {
   });
 
   it('starts every search with ucinewgame, on its Pass budget and Hash', async () => {
-    setup({ topN: 1, passesMs: [5, 10, null] });
+    setup({ topN: 1, passesMs: [5, 10] });
     await sched.startRound('T1', roundInfo('R1', ['g1']), null);
     src.push(upd('g1', ['e2e4']));
     await until(() => sched.passCounts.every((n) => n === 0) && complete('g1', 1) && evalOf('g1', 1)!.nodes === 10_000);
@@ -389,7 +389,7 @@ describe('Scheduler', () => {
   });
 
   it('lets the multi copy finish its own budget after the main copy ends', async () => {
-    setup({ topN: 1, passesMs: [5000, null, null] });
+    setup({ topN: 1, passesMs: [5000, null] });
     await sched.startRound('T1', roundInfo('R1', ['g1']), null);
     await until(() => {
       const s = site.snapshot().search;
@@ -469,7 +469,7 @@ describe('Scheduler', () => {
   });
 
   it('requeues a Job whose position a correction made stale', async () => {
-    setup({ topN: 1, passesMs: [150, null, null] });
+    setup({ topN: 1, passesMs: [150, null] });
     await sched.startRound('T1', roundInfo('R1', ['g1']), null);
     src.push(upd('g1', E4.slice(0, 1)));
     await until(() => searching('g1', 1));
@@ -539,7 +539,7 @@ describe('Scheduler', () => {
   });
 
   it('startRound drops the running Job and follows the new Round', async () => {
-    setup({ topN: 2, passesMs: [5000, null, null] });
+    setup({ topN: 2, passesMs: [5000, null] });
     await sched.startRound('T1', roundInfo('R1', ['g1', 'g2']), null);
     await until(() => searching('g1', 0));
     const old = src;
@@ -623,7 +623,7 @@ describe('Scheduler', () => {
 
   it('setEngine restarts the engine and requeues the running Job', async () => {
     const interrupted = await outcomes('interrupted');
-    setup({ topN: 1, passesMs: [5000, null, null] });
+    setup({ topN: 1, passesMs: [5000, null] });
     await sched.startRound('T1', roundInfo('R1', ['g1']), null);
     await until(() => searching('g1', 0));
     await sched.setPasses(on(one(null))); // keep the requeued Job from starting on the new engine
@@ -783,7 +783,7 @@ describe('Scheduler', () => {
     });
 
     it("a Round swap of one Event keeps the other Event's running Job", async () => {
-      setup2({ topN: 1, passesMs: [5000, null, null] });
+      setup2({ topN: 1, passesMs: [5000, null] });
       await sched.startRound('T2', roundInfo('S1', ['b1', 'b2'], 'T2'), null);
       await until(() => searching('b1', 0, 'T2'));
       await sched.startRound('T1', roundInfo('R1', ['a1', 'a2']), null);
@@ -801,7 +801,7 @@ describe('Scheduler', () => {
 
     describe('removing an Event', () => {
       it('halts only its own Job', async () => {
-        setup2({ topN: 1, passesMs: [5000, null, null] });
+        setup2({ topN: 1, passesMs: [5000, null] });
         await sched.startRound('T1', roundInfo('R1', ['a1', 'a2']), null);
         await until(() => searching('a1', 0));
         await sched.startRound('T2', roundInfo('S1', ['b1', 'b2'], 'T2'), null);
@@ -819,7 +819,7 @@ describe('Scheduler', () => {
       });
 
       it("leaves the other Event's running Job alone", async () => {
-        setup2({ topN: 1, passesMs: [5000, null, null] });
+        setup2({ topN: 1, passesMs: [5000, null] });
         await sched.startRound('T2', roundInfo('S1', ['b1', 'b2'], 'T2'), null);
         await until(() => searching('b1', 0, 'T2'));
         await sched.startRound('T1', roundInfo('R1', ['a1', 'a2']), null);
@@ -834,7 +834,7 @@ describe('Scheduler', () => {
       });
 
       it('drops the result of its Job and never writes it into another Event', async () => {
-        setup2({ topN: 1, passesMs: [5000, null, null] });
+        setup2({ topN: 1, passesMs: [5000, null] });
         await sched.startRound('T1', roundInfo('R1', ['a1', 'a2']), null);
         await until(() => searching('a1', 0));
         await sched.startRound('T2', roundInfo('S1', ['b1', 'b2'], 'T2'), null);
@@ -849,7 +849,7 @@ describe('Scheduler', () => {
     });
 
     it("a live position of one Event evicts another Event's backfill Job", async () => {
-      setup2({ topN: 1, passesMs: [5000, null, null] });
+      setup2({ topN: 1, passesMs: [5000, null] });
       await sched.startRound('T1', roundInfo('R1', ['a1', 'a2']), null);
       srcOf.R1.push(upd('a1', E4.slice(0, 1)));
       await until(() => searching('a1', 1));
@@ -937,7 +937,7 @@ describe('Scheduler', () => {
     });
 
     it('drops the result of a Job whose Event was removed behind the Scheduler', async () => {
-      setup2({ topN: 1, passesMs: [5000, null, null] });
+      setup2({ topN: 1, passesMs: [5000, null] });
       await sched.startRound('T1', roundInfo('R1', ['a1', 'a2']), null);
       await until(() => searching('a1', 0));
       const rs = state;
@@ -1094,14 +1094,14 @@ describe('Scheduler Passes', () => {
     return { state: persisted([]), rounds: new Map([['T1', round]]) };
   };
 
-  it('deepens each position Pass by Pass, never to the deep Pass, live or not', async () => {
-    setup({ topN: 1, passesMs: [5, 10, 20] });
+  it('deepens each position Pass by Pass, live or not; never deeper', async () => {
+    setup({ topN: 1, passesMs: [5, 10] });
     await sched.startRound('T1', roundInfo('R1', ['g1']), null);
     src.push(upd('g1', E4));
     await poll(() => [1, 2, 3].every((p) => msOf('g1', p) === 10) && sched.running === null);
     expect(msOf('g1', 0)).toBe(5); // the start position: Pass 0 only
     expect(sched.passCounts).toEqual([]);
-    src.push(upd('g1', E4, '1-0')); // nothing is live: the deep Pass is still on demand only
+    src.push(upd('g1', E4, '1-0')); // nothing is live: deep analysis is on request only
     await idle();
     expect([0, 1, 2, 3].map((p) => msOf('g1', p))).toEqual([5, 10, 10, 10]);
     expect(sched.passCounts).toEqual([]);
@@ -1109,7 +1109,7 @@ describe('Scheduler Passes', () => {
   });
 
   it('counts a search that ends below its budget (mate, a terminal position) as its Pass reached', async () => {
-    setup({ topN: 1, passesMs: [5000, 10_000, null], engineArgs: ['--early'], multiArgs: ['--early'] });
+    setup({ topN: 1, passesMs: [5000, 10_000], engineArgs: ['--early'], multiArgs: ['--early'] });
     await sched.startRound('T1', roundInfo('R1', ['g1']), null);
     await until(() => complete('g1', 0)); // before the move: else the move makes its search stale
     src.push(upd('g1', ['e2e4']));
@@ -1126,7 +1126,7 @@ describe('Scheduler Passes', () => {
 
   it('evicts a deepening Job for a new position and drops its result when it is no deeper', async () => {
     const [discarded, upgrade] = [await outcomes('discarded', '1'), await val(evictions, { reason: 'upgrade' })];
-    setup({ topN: 2, passesMs: [5, 5000, null] });
+    setup({ topN: 2, passesMs: [5, 5000] });
     await sched.startRound('T1', roundInfo('R1', ['g1', 'g2']), null);
     src.push(upd('g1', ['e2e4']));
     await until(() => searching('g1', 1) && site.snapshot().search?.pass === 1);
@@ -1141,7 +1141,7 @@ describe('Scheduler Passes', () => {
   });
 
   it('keeps an interrupted deepening search that got deeper, as Complete, and searches it again', async () => {
-    setup({ topN: 1, passesMs: [5, 5000, null], init: resumed(1, 5) });
+    setup({ topN: 1, passesMs: [5, 5000], init: resumed(1, 5) });
     await sched.resume();
     await until(() => searching('g1', 1) && site.snapshot().search?.depth === 3);
     expect(site.snapshot().search?.pass).toBe(1);
@@ -1162,20 +1162,20 @@ describe('Scheduler Passes', () => {
     src.push(upd('g1', E4));
     await idle();
     expect([0, 1, 2, 3].map((p) => msOf('g1', p))).toEqual([5, 5, 5, 5]);
-    await sched.setPasses(on([5, 10, null]));
+    await sched.setPasses(on([5, 10]));
     await poll(() => [1, 2, 3].every((p) => msOf('g1', p) === 10));
     expect(msOf('g1', 0)).toBe(5);
-    await sched.setPasses(on([5, 20, 5000])); // the deep Pass queues nothing
+    await sched.setPasses(on([5, 20])); // the deep Pass queues nothing
     await poll(() => [1, 2, 3].every((p) => msOf('g1', p) === 20) && sched.running === null);
     expect(sched.passCounts).toEqual([]);
   });
 
   it('stops a running Job whose Pass is turned off, and does not queue it again', async () => {
-    setup({ topN: 1, passesMs: [5, 5000, null] });
+    setup({ topN: 1, passesMs: [5, 5000] });
     await sched.startRound('T1', roundInfo('R1', ['g1']), null);
     src.push(upd('g1', ['e2e4']));
     await until(() => searching('g1', 1) && site.snapshot().search?.pass === 1);
-    await sched.setPasses(on([5, null, null]));
+    await sched.setPasses(on([5, null]));
     await poll(() => sched.running === null);
     expect(sched.evictions[0]).toMatchObject({ boardId: 'g1', ply: 1, reason: 'upgrade' });
     expect(evalOf('g1', 1)).toMatchObject({ kind: 'complete', nodes: 5000 });
@@ -1237,7 +1237,7 @@ describe('Scheduler deep analysis', () => {
   it('searches every ply of an archived Board last first on its own pair, and writes its Round file', async () => {
     const recorded = await outcomes('recorded', '2');
     await store.saveRound(round('T9', 'R0', [board('z1', E4), board('z2', FOOLS, { board: 2, result: '0-1' })]));
-    setup({ store, passesMs: [5, 10, null] });
+    setup({ store, passesMs: [5, 10] });
     expect(await sched.requestDeep('T9', 'R0', 'nope')).toBe('unknown board');
     expect(await sched.requestDeep('T9', 'R9', 'z1')).toBe('unknown board');
     expect(sched.copyState('deep_main')).toBeNull();
@@ -1269,7 +1269,7 @@ describe('Scheduler deep analysis', () => {
 
   it('runs alongside live analysis: neither waits for the other', async () => {
     await store.saveRound(round('T1', 'R0', [board('z1', E4)]));
-    setup({ store, topN: 1, passesMs: [5, 10, null], deepNodes: 5_000_000 });
+    setup({ store, topN: 1, passesMs: [5, 10], deepNodes: 5_000_000 });
     await sched.startRound('T1', roundInfo('R1', ['g1']), null);
     expect(await sched.requestDeep('T1', 'R0', 'z1')).toBe('ok');
     await until(() => lane('main')?.ply === 3 && lane('multi')?.ply === 3);
@@ -1283,7 +1283,7 @@ describe('Scheduler deep analysis', () => {
 
   it('refuses a Board that can still change; resume with nothing left; restart does them all', async () => {
     await store.saveRound(round('T1', 'R0', [board('z1', E4), board('z3', E4, { board: 3, result: '*' })]));
-    setup({ store, topN: 1, passesMs: [5, 10, null] });
+    setup({ store, topN: 1, passesMs: [5, 10] });
     await sched.startRound('T1', roundInfo('R1', ['g1']), null);
     src.push(upd('g1', E4));
     await poll(() => complete('g1', 3));
@@ -1302,7 +1302,7 @@ describe('Scheduler deep analysis', () => {
   });
 
   it('holds the first half of a ply until the other lands, then writes it once, with both', async () => {
-    setup({ store, topN: 1, passesMs: [5, 10, null], deepMultiArgs: ['--nps', '100'] }); // multi: 200 ms a ply
+    setup({ store, topN: 1, passesMs: [5, 10], deepMultiArgs: ['--nps', '100'] }); // multi: 200 ms a ply
     await sched.startRound('T1', roundInfo('R1', ['g1']), null);
     src.push(upd('g1', E4, '1-0'));
     await poll(() => complete('g1', 3) && sched.running === null);
@@ -1319,7 +1319,7 @@ describe('Scheduler deep analysis', () => {
 
   it('Stop kills both processes and drops the rest; resume does the unsearched plies, restart all', async () => {
     await store.saveRound(round('T1', 'R0', [board('z1', E4)]));
-    setup({ store, passesMs: [5, 10, null], deepMultiArgs: ['--nps', '100'] });
+    setup({ store, passesMs: [5, 10], deepMultiArgs: ['--nps', '100'] });
     expect(await sched.requestDeep('T1', 'R0', 'z1')).toBe('ok');
     await poll(() => sched.deep[0]?.left === 3);
     expect(queueView().deep).toEqual([{ boardId: 'z1', left: 3, total: 4 }]);
@@ -1339,12 +1339,12 @@ describe('Scheduler deep analysis', () => {
 
   it('a restart resumes at the next unwritten ply, with a cold table', async () => {
     await store.saveRound(round('T1', 'R0', [board('z1', E4)]));
-    setup({ store, passesMs: [5, 10, null], deepMultiArgs: ['--nps', '100'] });
+    setup({ store, passesMs: [5, 10], deepMultiArgs: ['--nps', '100'] });
     expect(await sched.requestDeep('T1', 'R0', 'z1')).toBe('ok');
     await poll(() => sched.deep[0]?.left === 3);
     await sched.stop();
     await site.saved();
-    setup({ store, passesMs: [5, 10, null], init: { state: await store.load() } });
+    setup({ store, passesMs: [5, 10], init: { state: await store.load() } });
     expect(sched.deep).toEqual([{ tourId: 'T1', roundId: 'R0', boardId: 'z1', board: 1, left: 3, total: 4 }]);
     await sched.resume();
     await settled();
@@ -1365,7 +1365,7 @@ describe('Scheduler deep analysis', () => {
     });
     const init = { ...persisted([]), deep: [req('z1', 'R0', [2, 3, 9]), req('q1', 'R8', [0])] };
     vi.spyOn(console, 'warn').mockImplementation(() => {});
-    setup({ store, passesMs: [5, 10, null], init: { state: init } });
+    setup({ store, passesMs: [5, 10], init: { state: init } });
     await sched.resume();
     expect(sched.deep).toMatchObject([{ boardId: 'z1', left: 2 }]);
     await settled();
@@ -1375,7 +1375,7 @@ describe('Scheduler deep analysis', () => {
   it('a Round under deep analysis that becomes current again goes on there: a refused write is searched again', async () => {
     const r1 = round('T1', 'R1', [board('g1', E4, { tracked: true })]);
     await store.saveRound(r1);
-    setup({ store, topN: 1, passesMs: [5, 10, null], deepMultiArgs: ['--nps', '100'] });
+    setup({ store, topN: 1, passesMs: [5, 10], deepMultiArgs: ['--nps', '100'] });
     expect(await sched.requestDeep('T1', 'R1', 'g1')).toBe('ok');
     await poll(() => sched.deep[0]?.left === 3);
     await sched.startRound('T1', roundInfo('R1', ['g1']), null, r1); // r1 is stale: the held copy is opened
@@ -1416,7 +1416,7 @@ describe('Scheduler deep analysis', () => {
 
   it('a repeat request replaces the old one', async () => {
     await store.saveRound(round('T1', 'R0', [board('z1', E4)]));
-    setup({ store, passesMs: [5, 10, null], deepMultiArgs: ['--nps', '100'] });
+    setup({ store, passesMs: [5, 10], deepMultiArgs: ['--nps', '100'] });
     expect(await sched.requestDeep('T1', 'R0', 'z1')).toBe('ok');
     await poll(() => sched.deep[0]?.left === 3);
     t = 2000;
@@ -1429,14 +1429,14 @@ describe('Scheduler deep analysis', () => {
   it('a ply the main copy crashes on MAX_CRASHES times is given up; one the multi copy does has no Lines', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     await store.saveRound(round('T1', 'R0', [board('z1', E4)]));
-    setup({ store, passesMs: [5, 10, null], deepArgs: ['--crash-on', 'e2e4'] });
+    setup({ store, passesMs: [5, 10], deepArgs: ['--crash-on', 'e2e4'] });
     expect(await sched.requestDeep('T1', 'R0', 'z1')).toBe('ok');
     await settled();
     expect(await fileMs('T1', 'R0', 'z1')).toEqual([20, null, 20, 20]);
     expect(deepPositions().filter((p) => p === 'position startpos moves e2e4')).toHaveLength(MAX_CRASHES);
 
     await sched.stop();
-    setup({ store, passesMs: [5, 10, null], deepMultiArgs: ['--crash-on', 'e2e4 e7e5'] });
+    setup({ store, passesMs: [5, 10], deepMultiArgs: ['--crash-on', 'e2e4 e7e5'] });
     expect(await sched.requestDeep('T1', 'R0', 'z1')).toBe('ok');
     await settled();
     const evals = await fileEvals('T1', 'R0', 'z1');

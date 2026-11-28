@@ -37,8 +37,8 @@
   let rounds: Record<string, string> = {}; // Current Round each Event's forms were filled from
   let gen = 0; // bumped by refresh(): a poll that started before it is stale and dropped
   let addTopN = $state(''); // the add-Event form: empty = the server's default
-  // Pass 2 and 3 on/off; they start from the saved Passes (all on when unset).
-  const passOn = $state([true, true]);
+  // Pass 2 on/off; it starts from the saved Passes (on when unset).
+  let pass2 = $state(true); // Pass 2 on (Pass 1 always is)
 
   /** One action at a time; failures show inline in their section. A 401 means the cookie is gone: back to login. */
   async function run(section: Section, action: () => Promise<void>): Promise<void> {
@@ -100,7 +100,7 @@
     authed = true;
     session.set(true); // the Viewer's Admin controls show from now on
     ({ path, options: config } = s.engine);
-    [passOn[0], passOn[1]] = s.passes ? [s.passes[1], s.passes[2]] : [true, true];
+    pass2 = s.passes ? s.passes[1] : true;
     multiPv = s.engine.multiPv;
     await run('engine', probe); // form prefilled with the current (or default) config
   }
@@ -145,7 +145,7 @@
   const saveTopN = (t: string) => control('events', 'PUT', `/event/${t}/topn`, { n: Number(topN[t]) }, t);
   const saveTracked = (t: string) =>
     control('events', 'PUT', `/event/${t}/tracked`, { boardIds: $state.snapshot(checked[t]) }, t);
-  const setPasses = () => control('passes', 'PUT', '/passes', { on: $state.snapshot(passOn) });
+  const setPasses = () => control('passes', 'PUT', '/passes', { on: [pass2] });
 
   onMount(() => {
     // A valid cookie skips the login form; a 401 here is just "not logged in yet".
@@ -312,16 +312,14 @@
             <h2 class="title">Search passes</h2>
             <p class="muted">
               Now <b>{formatPasses(status.passes, status.passNodes)}</b> (nodes per position, on each copy). Pass 1 runs right
-              away, Pass 2 in free time. Pass 3 is deep analysis: only for a Board an Admin asks for, and only while no Event
-              is live. The budgets are fixed: they are tuned to the Berserk build.
+              away, Pass 2 in free time. The budgets are fixed: they are tuned to the Berserk build. Deep analysis is not
+              a Pass: an Admin asks for it from a finished Board's Viewer, and it runs on its own engines.
             </p>
             <form class="inline" onsubmit={(e) => (e.preventDefault(), setPasses())}>
-              {#each ['Pass 2', 'Pass 3 (deep, on demand)'] as label, k (label)}
-                <label class="check">
-                  <input type="checkbox" bind:checked={passOn[k]} />
-                  {label}
-                </label>
-              {/each}
+              <label class="check">
+                <input type="checkbox" bind:checked={pass2} />
+                Pass 2
+              </label>
               <button disabled={busy}>Set</button>
               <button type="button" disabled={busy} onclick={() => control('passes', 'PUT', '/passes', { on: null })}>
                 Unset

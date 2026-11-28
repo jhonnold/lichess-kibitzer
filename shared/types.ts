@@ -102,11 +102,11 @@ export interface RegisteredEvent {
 
 export const DEFAULT_TOP_N = 8;
 
-/** Which Passes are on: [0] right away (always), [1] in free time, [2] deep analysis, on demand only (run while no
- *  Event is live). Their node budgets are fixed: PASS_NODES. */
-export type PassesOn = [true, boolean, boolean];
+/** Which Passes are on: [0] right away (always), [1] in free time. Their node budgets are fixed: PASS_NODES. Deep
+ *  analysis is no Pass: it runs on request, on its own engines (src/deep.ts). */
+export type PassesOn = [true, boolean];
 /** Passes of a fresh state file. */
-export const DEFAULT_PASSES: PassesOn = [true, true, true];
+export const DEFAULT_PASSES: PassesOn = [true, true];
 
 /** Running Job's output so far: the main copy's (depth, nps, lines) and the multi copy's (null: not searching). Transient. */
 export interface SearchInfo {
@@ -223,7 +223,7 @@ export interface DeepRequest {
 /** data/state.json. events in registration order; primary = the tourId of the Primary Event (null when none); deep =
  *  deep analysis requests, oldest first (they outlive their Event). */
 export interface PersistedState {
-  version: 6;
+  version: 7;
   settings: SiteSettings;
   primary: string | null;
   events: PersistedEvent[];

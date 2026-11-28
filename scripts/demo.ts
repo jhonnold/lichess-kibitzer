@@ -1,11 +1,11 @@
 /**
  * Demo server for manual checks and screenshots: the real server with the fake engine and a synthesized Round built
  * from test/fixtures/lichess/round-stream.pgn. Never contacts lichess.org.
- *   npm run build && npm run demo -- [--port 18457] [--boards 10] [--top 8] [--passes 300000,1500000,6000000] [--interval 1500]
- *                                    [--data DIR] [--password demo] [--rounds 1] [--swap-in 20] [--poll 2000]
- *                                    [--crash-board N] [--events 1] [--past 0]
- * --passes: the three Passes' node budgets (Pass 0, free time, deep analysis on demand; the fake engine searches 1000
- *   nodes per ms); `-` turns Pass 2 or 3 off.
+ *   npm run build && npm run demo -- [--port 18457] [--boards 10] [--top 8] [--passes 300000,1500000] [--deep 6000000]
+ *                                    [--interval 1500] [--data DIR] [--password demo] [--rounds 1] [--swap-in 20]
+ *                                    [--poll 2000] [--crash-board N] [--events 1] [--past 0]
+ * --passes: the two Passes' node budgets (Pass 1 right away, Pass 2 in free time; the fake engine searches 1000 nodes
+ *   per ms); `-` turns Pass 2 off. --deep: deep analysis's node budget per ply (on its own engine pair).
  * One move per --interval ms, round-robin over Boards with moves left (0 = frozen at the initial state).
  * --rounds 0: an Event with no Rounds yet; 2: adds Round 2 (all Boards Upcoming, colours swapped), which the follower
  * swaps in --swap-in seconds after boot (its start is 10 min later); --poll is the follower's poll interval in ms.
@@ -41,7 +41,8 @@ const { values: v } = parseArgs({
     port: { type: 'string', default: '18457' },
     boards: { type: 'string', default: '10' },
     top: { type: 'string', default: '8' },
-    passes: { type: 'string', default: '300000,1500000,6000000' },
+    passes: { type: 'string', default: '300000,1500000' },
+    deep: { type: 'string', default: '6000000' },
     interval: { type: 'string', default: '1500' },
     data: { type: 'string' },
     password: { type: 'string', default: 'demo' },
@@ -66,14 +67,19 @@ const [port, count, top, interval, rounds, swapIn, pollMs, events, past] = [
 ].map(Number);
 const budgets = v.passes!.split(',').map((x) => (x === '-' ? null : Number(x)));
 const ascending = budgets.filter((n) => n !== null).every((n, i, on) => i === 0 || n > on[i - 1]);
-if (budgets.length !== 3 || budgets[0] === null || !budgets.every((n) => n === null || n >= 1) || !ascending) {
-  console.error('--passes: three ascending node budgets, Pass 1 set; `-` turns Pass 2 or 3 off');
+if (budgets.length !== 2 || budgets[0] === null || !budgets.every((n) => n === null || n >= 1) || !ascending) {
+  console.error('--passes: two ascending node budgets, Pass 1 set; `-` turns Pass 2 off');
   process.exit(1);
 }
-const passes: PassesOn = [true, budgets[1] !== null, budgets[2] !== null];
+const passes: PassesOn = [true, budgets[1] !== null];
 // An off Pass keeps a budget of its own: it is never searched.
 const first = budgets[0];
-const passNodes: PassNodes = [first, budgets[1] ?? first * 10, budgets[2] ?? first * 100];
+const passNodes: PassNodes = [first, budgets[1] ?? first * 10];
+const deepNodes = Number(v.deep);
+if (!(Number.isInteger(deepNodes) && deepNodes >= 1)) {
+  console.error('--deep: a node budget');
+  process.exit(1);
+}
 if (!(events >= 1 && events <= 9)) {
   console.error('--events must be 1..9');
   process.exit(1);
@@ -290,7 +296,7 @@ const running = await startServer({
       }),
     source,
     passNodes,
-    deepNodes: passNodes[2], // deep analysis, on its own pair
+    deepNodes, // deep analysis, on its own pair
   },
   app: { probe: () => probeEngine(process.execPath, { args: [FAKE] }) },
   lichess,

@@ -212,7 +212,7 @@ export function adminRouter(deps: AdminDeps): Router {
     const on: unknown = req.body?.on;
     const passes = on === null ? null : passesOf(on);
     if (on !== null && !passes)
-      return void res.status(400).json({ error: 'expected { on: [Pass 2: boolean, Pass 3: boolean] | null }' });
+      return void res.status(400).json({ error: 'expected { on: [Pass 2: boolean] | null }' });
     scheduler.setPasses(passes).then(() => res.sendStatus(204), fail(res));
   });
   r.put('/event/:tourId/tracked', (req, res) => {

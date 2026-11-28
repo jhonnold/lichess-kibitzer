@@ -283,7 +283,7 @@ export class SiteState extends EventEmitter<SiteEvents> {
 
   #saveState(): void {
     const state: T.PersistedState = {
-      version: 6,
+      version: 7,
       settings: this.#settings,
       primary: this.primary,
       events: this.events.map((rs) => rs.persisted()),
