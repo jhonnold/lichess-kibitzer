@@ -60,14 +60,12 @@
     ].join(' · '),
   );
   const progress = $derived(nodes === null || !budget ? null : Math.min(100, (100 * nodes) / budget));
-  const held = $derived(
-    !status.deepHeld
-      ? null
-      : status.deepHeld.reason === 'live'
-        ? `held: ${status.deepHeld.name} live`
-        : status.deepHeld.reason === 'pass 3 off'
-          ? 'held: Pass 3 off'
-          : 'waiting for regular Jobs',
+  /** The plies the deep lanes search now (the first request's Board), e.g. "main ply 12 · Lines ply 13". */
+  const lanes = $derived(
+    COPIES.flatMap(([role, label]) => {
+      const p = status.deepLanes[role];
+      return p === null ? [] : [`${label} ply ${p}`];
+    }).join(' · '),
   );
   /** The Board in the Viewer: live while its Round is its Event's Current Round, else in the Archive. */
   const deepHref = (d: AdminStatus['deep'][number]) => {
@@ -99,7 +97,7 @@
   {#if status.running}
     <div class="run">
       <span class="big"><i class="busy"></i>Board {status.running.board} · ply {status.running.ply}</span>
-      <span class="chip">{status.running.deep ? 'deep' : status.running.tier}</span>
+      <span class="chip">{status.running.tier}</span>
       <span class="chip">Pass {status.running.pass + 1}</span>
       <span class="muted">
         {runLabel}
@@ -199,8 +197,16 @@
 
 <article>
   <h2>Deep analysis</h2>
+  {#each COPIES as [role, label] (role)}
+    {@const c = status.deepCopies[role]}
+    <p>
+      <i class={c.state === 'up' ? 'ok' : c.state === 'restarting' ? 'warn' : ''}></i>
+      {label}: {stateLabel(c.state)} · {c.restarts}
+      {c.restarts === 1 ? 'restart' : 'restarts'}
+    </p>
+  {/each}
   {#if status.deep.length}
-    {#if held}<p class="muted">{held}</p>{/if}
+    {#if lanes}<p class="muted">Searching {lanes}</p>{/if}
     <ul>
       {#each status.deep as d (d.boardId)}
         {@const done = d.total - d.left}
@@ -210,7 +216,7 @@
               {eventName(d.tourId)} · {roundName(d)}
             </small>
           </span>
-          <button disabled={busy} onclick={() => onCancelDeep(d.boardId)}>Cancel</button>
+          <button disabled={busy} onclick={() => onCancelDeep(d.boardId)}>Stop</button>
           <div
             class="bar"
             role="progressbar"

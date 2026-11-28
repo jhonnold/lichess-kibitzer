@@ -8,7 +8,7 @@ import {
   withDeep,
   type RoundMeta,
 } from '../shared/archive.js';
-import type { Board, Round, SearchInfo, Snapshot } from '../shared/types.js';
+import type { Board, Round, SearchInfo, Snapshot, DeepSearch } from '../shared/types.js';
 import { archivedResult, viewerMessage } from '../shared/viewer.js';
 
 describe('isLichessId', () => {
@@ -137,6 +137,7 @@ describe('archiveSnapshot', () => {
       event: { tourId: 'T', name: 'Event', link: '' },
       round: r,
       search: null,
+      deepSearch: null,
       queue: { current: [], backfill: 0, deferred: [], deep: [] },
       stream: null,
     });
@@ -159,9 +160,15 @@ describe('deep analysis of an archived Round', () => {
   const round = { tourId: 'T', roundId: 'R', boards: [{ id: 'a' }, { id: 'b' }] } as Round;
   const EMPTY = { current: [], backfill: 0, deferred: [], deep: [] };
   const deep = (...ids: string[]) => ids.map((boardId) => ({ boardId, left: 2, total: 5 }));
-  const search = (boardId: string, pass: number) => ({ boardId, ply: 3, pass, depth: 20 }) as SearchInfo;
-  const live = (d = deep('b', 'x'), s: SearchInfo | null = null) =>
-    ({ ...archiveSnapshot({ ...round, boards: [] }), search: s, queue: { ...EMPTY, deep: d } }) as Snapshot;
+  const search = (boardId: string) => ({ boardId, ply: 3, pass: 0, depth: 20 }) as SearchInfo;
+  const deepSearch = (boardId: string) => ({ boardId, engine: 'E', main: null, multi: null }) as DeepSearch;
+  const live = (d = deep('b', 'x'), s: SearchInfo | null = null, ds: DeepSearch | null = null) =>
+    ({
+      ...archiveSnapshot({ ...round, boards: [] }),
+      search: s,
+      deepSearch: ds,
+      queue: { ...EMPTY, deep: d },
+    }) as Snapshot;
 
   it('deepInRound: a deep request is for one of its Boards (refetch while so)', () => {
     expect(deepInRound(deep('x', 'b'), round)).toBe(true);
@@ -171,13 +178,13 @@ describe('deep analysis of an archived Round', () => {
     expect(deepInRound(deep('a'), null)).toBe(false); // not loaded yet
   });
 
-  it("withDeep: its Boards' deep requests and a deep Job's search of one of them; else the same object", () => {
+  it("withDeep: its Boards' deep requests and the deep search of one of them; else the same object", () => {
     const snap = archiveSnapshot(round);
     expect(withDeep(snap, null)).toBe(snap);
-    expect(withDeep(snap, live(deep('x'), search('a', 0)))).toBe(snap); // a regular Job's search is not shown
+    expect(withDeep(snap, live(deep('x'), search('a')))).toBe(snap); // a live Job's search is not shown
     expect(withDeep(snap, live())).toEqual({ ...snap, queue: { ...EMPTY, deep: deep('b') } });
-    expect(withDeep(snap, live(deep('x'), search('a', 2))).search).toEqual(search('a', 2));
-    expect(withDeep(snap, live(deep('x'), search('x', 2))).search).toBeNull(); // another Round's Board
+    expect(withDeep(snap, live(deep('x'), null, deepSearch('a'))).deepSearch).toEqual(deepSearch('a'));
+    expect(withDeep(snap, live(deep('x'), null, deepSearch('x'))).deepSearch).toBeNull(); // another Round's Board
     const merged = withDeep(snap, live());
     expect(withDeep(merged, live([]))).toEqual(snap); // the request ended: back to none
   });

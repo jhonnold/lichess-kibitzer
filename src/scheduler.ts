@@ -1,61 +1,32 @@
 import { Chess } from 'chess.js';
 import { copyOptions } from '../shared/engine-config.js';
-import { DEEP_PASS, maxPass, nextPass, nodesOf, PASS_HASH_MB, PASS_NODES, type PassNodes } from '../shared/passes.js';
-import { MAX_CRASHES, Queue, type EvictedJob, type Eviction, type Job } from '../shared/queue.js';
+import { noLegalMoves, type DeepMode } from '../shared/deep.js';
+import { nextPass, nodesOf, PASS_HASH_MB, PASS_NODES, type PassNodes } from '../shared/passes.js';
+import { Queue, type EvictedJob, type Eviction, type Job } from '../shared/queue.js';
 import { passTimings, type JobSample, type JobTiming } from '../shared/timing.js';
 import type * as T from '../shared/types.js';
-import { boardState } from '../shared/viewer.js';
+import { DeepScheduler, type DeepLanes, type DeepProgress, type DeepResult } from './deep.js';
+import { newCopy, RESTART_MAX_MS, RESTART_MIN_MS, timeout, type Copy, type EngineState } from './engine-copy.js';
 import { Engine, type SearchResult } from './engine/engine.js';
-import type { EvalTarget } from './archive-rounds.js';
 import type { UciInfo } from './engine/uci-parser.js';
 import type { RoundInfo } from './lichess/api.js';
 import type { SourceFactory } from './lichess/stream.js';
 import { evictions, jobDepth, jobDuration, jobNps, jobs } from './metrics.js';
 import { Feed } from './feed.js';
 import type { OpeningFetch } from './opening.js';
-import { pvToSan, toScore } from './pv.js';
+import { toEval, toLine } from './pv.js';
 import type { RoundState } from './round-state.js';
 import type { SiteState } from './site-state.js';
 
-export const RESTART_MIN_MS = 1000;
-export const RESTART_MAX_MS = 60_000;
+export { RESTART_MAX_MS, RESTART_MIN_MS, toEval, type DeepLanes, type DeepProgress, type DeepResult, type EngineState };
 
-/** null: no engine wanted (no Round, or after stop()). */
 export const TIMING_WINDOW = 200;
 export const EVICTIONS_KEPT = 10;
-export type EngineState = 'up' | 'restarting' | null;
 export const ROLES: readonly T.EngineRole[] = ['main', 'multi'];
 
-/** requestDeep: ok, the Board is in neither its Event's Current Round nor a Round file, or the deep Pass is off. */
-export type DeepResult = 'ok' | 'unknown board' | 'pass 3 off';
-/** Why deep Jobs can't run now (null: they can, or there are none): the deep Pass is off, a Tracked Board of that
- *  Event is live, or regular Jobs wait or run (they go first). */
-export type DeepHeld = { reason: 'pass 3 off' } | { reason: 'live'; tourId: string; name: string } | { reason: 'busy' };
-/** A deep request and its progress: left of total plies still to search. */
-export interface DeepProgress {
-  tourId: string;
-  roundId: string;
-  boardId: string;
-  board: number;
-  left: number;
-  total: number;
-}
-
-/** One copy of the engine binary: its process (null: down or not wanted) and its own restart backoff. */
-interface Copy {
-  engine: Engine | null;
-  backoff: number;
-  restarts: number; // relaunches scheduled since process start
-  cancelRestart: (() => void) | null;
-  launchFailed: boolean;
-}
-const newCopy = (): Copy => ({
-  engine: null,
-  backoff: RESTART_MIN_MS,
-  restarts: 0,
-  cancelRestart: null,
-  launchFailed: false,
-});
+/** An engine copy as the metrics and Admin status name it: the live pair, or the deep pair. */
+export type CopyRole = T.EngineRole | 'deep_main' | 'deep_multi';
+export const COPY_ROLES: readonly CopyRole[] = ['main', 'multi', 'deep_main', 'deep_multi'];
 
 export interface SchedulerOpts {
   defaultEngine: T.EngineConfig; // used while state.settings.engine is null
@@ -64,6 +35,8 @@ export interface SchedulerOpts {
   now?: () => number; // default Date.now
   after?: (ms: number, fn: () => void) => () => void; // restart backoff; default setTimeout(unref) → cancel; tests inject
   passNodes?: PassNodes; // node budget of each Pass; default PASS_NODES (tests and the demo: small ones)
+  deepNodes?: number; // deep analysis node budget per ply; default DEEP_NODES (tests and the demo: small)
+  deepLaunch?: (cfg: T.EngineConfig, role: T.EngineRole) => Promise<Engine>; // the deep pair; default `launch`
   fetchOpening?: OpeningFetch; // masters explorer for untagged Boards; undefined = no fallback (tests, demo)
 }
 
@@ -89,58 +62,17 @@ interface Run {
   evicted: Eviction | null;
 }
 
-const timeout = (ms: number, fn: () => void) => {
-  const h = setTimeout(fn, ms);
-  h.unref();
-  return () => clearTimeout(h);
-};
-
-const toLine = (i: UciInfo, ply: number, fen: string): T.PvLine | null => {
-  const score = i.score && toScore(i.score, ply);
-  return score ? { score, depth: i.depth ?? 0, move: i.pv[0] ?? '', san: pvToSan(fen, i.pv) } : null;
-};
-
-const toLines = (r: SearchResult, ply: number, fen: string) => r.lines.flatMap((l) => toLine(l, ply, fen) ?? []);
-
-/** From the main copy's search `r` and the multi copy's `multi` (null: none). null when `r` has no scored line. */
-export function toEval(
-  r: SearchResult,
-  ply: number,
-  fen: string,
-  kind: T.EvalKind,
-  multi: SearchResult | null = null,
-): T.Eval | null {
-  const lines = toLines(r, ply, fen);
-  if (!lines.length) return null;
-  const others = multi ? toLines(multi, ply, fen) : [];
-  return {
-    score: lines[0].score,
-    depth: lines[0].depth,
-    kind,
-    bestmove: r.bestmove === '(none)' ? null : r.bestmove,
-    lines,
-    multi: others.length ? { depth: others[0].depth, lines: others } : null,
-  };
-}
-
 const play = (chess: Chess, uci: string) =>
   chess.move({ from: uci.slice(0, 2), to: uci.slice(2, 4), promotion: uci[4] });
-
-const noLegalMoves = (b: Readonly<T.Board>): boolean => {
-  const chess = new Chess();
-  for (const p of b.plies.slice(1)) play(chess, p.move!.uci);
-  return chess.moves().length === 0;
-};
 
 /**
  * Drives the Current Round: every Board's moves are recorded from the source; Tracked boards get Jobs from the Queue,
  * run one at a time as `go nodes` searches (SoftNodes, a fresh `ucinewgame` and the Pass's Hash) on both copies at once,
- * each copy on its own budget. Each position is searched once per Pass
- * (shared/passes.ts): Pass 0 first, Pass 1 in the free time; the deep Pass is never queued automatically. The main copy decides the Job's outcome; the
- * multi copy only adds Lines, and the Queue runs without it while it is down. The deep Pass runs on an Admin's request
- * (requestDeep), on any Board of any Round, archived ones via ArchiveRounds, while nothing else may run. Public methods
+ * each copy on its own budget. Each position is searched once per Pass (shared/passes.ts): Pass 0 first, Pass 1 in the
+ * free time. The main copy decides the Job's outcome; the multi copy only adds Lines, and the Queue runs without it
+ * while it is down. Deep analysis runs alongside on its own engine pair (DeepScheduler, src/deep.ts). Public methods
  * are serialised; the search loop and the source/engine handlers run outside that and stay synchronous apart from the
- * single `engine.search` await (and, for a deep Job, the read of its Round file before it).
+ * single `engine.search` await.
  */
 export class Scheduler {
   private readonly queue = new Queue();
@@ -151,15 +83,26 @@ export class Scheduler {
   private busy = false;
   private halting = false;
   private ops: Promise<unknown> = Promise.resolve();
-  private wanted = false; // some Event has a Round or a deep request is pending, and stop() was not called: keep engines running
-  private opening: Job | null = null; // a deep Job taken from the Queue, while its Round file is read before its search
+  private wanted = false; // some Event has a Round and stop() was not called: keep engines running
   private samples: JobSample[] = []; // the last TIMING_WINDOW recorded Jobs of each Pass; resets on boot, not on a Round swap
   private evicted: EvictedJob[] = []; // the last EVICTIONS_KEPT evictions, newest first; resets on boot
+
+  /** Deep analysis: its own queue and engine pair (search-budgets ADR 0002). */
+  private readonly deepPool: DeepScheduler;
 
   constructor(
     private readonly site: SiteState,
     private readonly opts: SchedulerOpts,
-  ) {}
+  ) {
+    this.deepPool = new DeepScheduler(site, {
+      defaultEngine: opts.defaultEngine,
+      launch: opts.deepLaunch ?? opts.launch,
+      after: opts.after,
+      now: opts.now,
+      nodes: opts.deepNodes,
+      onProgress: () => this.publishQueue(),
+    });
+  }
 
   /** The main copy. Null before the first Round, after stop() or after an exit. */
   get engine(): Engine | null {
@@ -171,15 +114,19 @@ export class Scheduler {
     return ROLES.flatMap((r) => this.copies[r].engine ?? []);
   }
 
-  /** Jobs run only while the main copy is up. */
-  copyState(role: T.EngineRole): EngineState {
+  /** Jobs run only while the main copy is up. deep_*: the deep pair. */
+  copyState(role: CopyRole): EngineState {
+    if (role === 'deep_main' || role === 'deep_multi')
+      return this.deepPool.copyState(role === 'deep_main' ? 'main' : 'multi');
     const c = this.copies[role];
     if (!this.wanted) return null;
     return c.engine && !c.cancelRestart && !c.launchFailed ? 'up' : 'restarting';
   }
 
   /** Relaunches of that copy scheduled since process start. */
-  copyRestarts(role: T.EngineRole): number {
+  copyRestarts(role: CopyRole): number {
+    if (role === 'deep_main' || role === 'deep_multi')
+      return this.deepPool.copyRestarts(role === 'deep_main' ? 'main' : 'multi');
     return this.copies[role].restarts;
   }
 
@@ -193,9 +140,9 @@ export class Scheduler {
     return nextPass(e, ply, this.site.settings.passes, this.passNodes);
   }
 
-  /** Job time and depth over the last TIMING_WINDOW Jobs of each Pass (index = Pass). */
+  /** Job time and depth over the last TIMING_WINDOW Jobs of each Pass (index = Pass); index 2: deep analysis plies. */
   get timing(): JobTiming[] {
-    return passTimings(this.samples);
+    return passTimings([...this.samples, ...this.deepPool.timing]);
   }
 
   /** The last EVICTIONS_KEPT evictions, newest first (copies). */
@@ -215,42 +162,24 @@ export class Scheduler {
 
   /** The deep requests, oldest first, with their progress. */
   get deep(): DeepProgress[] {
-    return this.site.deep.map(({ tourId, roundId, boardId, board, left, total }) => ({
-      tourId,
-      roundId,
-      boardId,
-      board,
-      left: left.length,
-      total,
-    }));
+    return this.deepPool.progress;
   }
 
-  /** Why the deep requests wait; null when there are none or they may run (as maxPass and Queue.next decide). */
-  get deepHeld(): DeepHeld | null {
-    if (!this.site.deep.length) return null;
-    if (!this.site.settings.passes?.[DEEP_PASS]) return { reason: 'pass 3 off' };
-    const live = this.liveEvent;
-    if (live) return { reason: 'live', tourId: live.event.tourId, name: live.event.name };
-    const waiting = this.queue
-      .passCounts()
-      .slice(0, DEEP_PASS)
-      .some((n) => n > 0);
-    return waiting || (this.run && !this.run.job.deep) ? { reason: 'busy' } : null;
+  /** The ply each deep lane searches now. */
+  get deepLanes(): DeepLanes {
+    return this.deepPool.lanes;
   }
 
   /** Replace that Event's Current Round (also its first one): drop its running Job and Queue entries, follow the new
    *  Round's source. Other Events are untouched. existing = that Round's file: continue it, never wipe it; when
-   *  ArchiveRounds holds the Round (deep analysis), its copy is newer and opened instead. A deep Job is halted (and
-   *  requeued) only when its Round is the one replaced or the one opened; its deep Jobs are kept. */
+   *  ArchiveRounds holds the Round (deep analysis), its copy is newer and opened instead. Deep analysis goes on: its
+   *  writes find the Round where it is now (src/deep.ts). */
   startRound(tourId: string, r: RoundInfo, startsAt: number | null, existing: T.Round | null = null): Promise<void> {
     return this.serial(async () => {
       const rs = this.site.event(tourId);
       if (!rs) return;
       this.feeds.get(tourId)?.stop();
-      const job = this.run?.job ?? this.opening;
-      const affected = (j: Job) =>
-        j.tourId === tourId && (!j.deep || j.roundId === rs.round?.roundId || j.roundId === r.id);
-      if (job && affected(job)) await this.halt('drop');
+      if (this.run?.job.tourId === tourId) await this.halt('drop');
       existing = (await this.site.release(tourId, r.id)) ?? existing;
       if (this.site.event(tourId) !== rs) return; // removed during the halt
       this.queue.removeEvent(tourId);
@@ -268,15 +197,12 @@ export class Scheduler {
   }
 
   /** The Event is being removed: stop its Feed, drop its Job and Queue entries, remove it from the site. Its deep
-   *  requests stay (a deep Job of its Current Round is halted and requeued: the Round goes to the Archive). Quit the
-   *  engines when no Event has a Round and no deep request is left. */
+   *  requests stay (its Current Round goes to the Archive). Quit the engines when no Event has a Round. */
   removeEvent(tourId: string): Promise<void> {
     return this.serial(async () => {
       this.feeds.get(tourId)?.stop();
       this.feeds.delete(tourId);
-      const job = this.run?.job ?? this.opening;
-      const current = this.site.event(tourId)?.round?.roundId;
-      if (job?.tourId === tourId && (!job.deep || job.roundId === current)) await this.halt('drop');
+      if (this.run?.job.tourId === tourId) await this.halt('drop');
       this.queue.removeEvent(tourId);
       this.site.removeEvent(tourId);
       this.wanted = this.someWork;
@@ -319,8 +245,9 @@ export class Scheduler {
   }
 
   /** Boot: follow every Event that has a Current Round: rebuild its Queue entries from its plies and follow its
-   *  source again. Queue every deep request again. */
-  resume(): Promise<void> {
+   *  source again. Deep analysis goes on with its oldest request. */
+  async resume(): Promise<void> {
+    await this.deepPool.resume();
     return this.serial(async () => {
       let any = false;
       for (const rs of this.site.events) {
@@ -333,7 +260,7 @@ export class Scheduler {
         this.queue.restoreDead(rs.dead, rs.event.tourId); // before enqueueTracked: dead positions are not queued again
         this.enqueueTracked(rs);
       }
-      if (!(await this.restoreDeep()) && !any) return;
+      if (!any) return;
       this.wake();
       this.wanted = true;
       for (const role of ROLES) await this.ensureEngine(role);
@@ -341,11 +268,12 @@ export class Scheduler {
     });
   }
 
-  /** Save the config; if a Round is followed, restart both copies now (the running Job is requeued unrecorded). A
-   *  failed launch rejects (the first error) and that copy keeps retrying with backoff. */
+  /** Save the config; if a Round is followed, restart both copies now (the running Job is requeued unrecorded); the deep
+   *  pair too. A failed launch rejects (the first error) and that copy keeps retrying with backoff. */
   setEngine(cfg: T.EngineConfig): Promise<void> {
     return this.serial(async () => {
       this.site.setEngine(cfg);
+      await this.deepPool.setEngine();
       if (!this.wanted) return;
       await this.halt('restart');
       await this.quitEngines();
@@ -368,35 +296,14 @@ export class Scheduler {
     });
   }
 
-  /** Admin: deep analysis of a Board of any Round (its Event's Current Round, or a Round file): the deep Pass on each
-   *  of its plies so far, run only while no regular Job may (nothing live, nothing else waiting). A repeat request
-   *  restarts it. Later, a deep Pass turned off holds its Jobs (maxPass). */
-  requestDeep(tourId: string, roundId: string, boardId: string): Promise<DeepResult> {
-    return this.serialValue(async () => {
-      if (!this.site.settings.passes?.[DEEP_PASS]) return 'pass 3 off';
-      const b = await this.deepBoard(tourId, roundId, boardId);
-      if (!b) return 'unknown board';
-      const latest = b.plies.length - 1;
-      const left = b.plies.map((_, i) => i).filter((i) => i < latest || !noLegalMoves(b));
-      await this.haltDeep(boardId); // its old request's Job
-      this.queue.addDeep(tourId, roundId, boardId, b.board, left, this.now);
-      this.site.setDeep({ tourId, roundId, boardId, board: b.board, at: this.now, left, total: left.length });
-      await this.wantEngines();
-      this.wake();
-      return 'ok';
-    });
+  /** Admin: deep analysis of a finished Board of any Round, on the deep pair (src/deep.ts). */
+  requestDeep(tourId: string, roundId: string, boardId: string, mode: DeepMode = 'restart'): Promise<DeepResult> {
+    return this.deepPool.request(tourId, roundId, boardId, mode);
   }
 
-  /** Admin: stop a Board's deep analysis, its running search too. Quit the engines when nothing is left. False: none. */
+  /** Admin Stop of a Board's deep analysis: its processes are killed if it runs. False: none. */
   cancelDeep(boardId: string): Promise<boolean> {
-    return this.serialValue(async () => {
-      await this.haltDeep(boardId);
-      this.queue.cancelDeep(boardId);
-      const had = this.site.cancelDeep(boardId);
-      await this.idleIfDone();
-      this.wake();
-      return had;
-    });
+    return this.deepPool.cancel(boardId);
   }
 
   /** Admin: put a Dead-letter queue entry back with a fresh crash count. false = not in the Dead-letter queue. */
@@ -418,8 +325,9 @@ export class Scheduler {
     });
   }
 
-  /** Shutdown: drop the Job, stop every source, quit the engines, clear the Queue. */
-  stop(): Promise<void> {
+  /** Shutdown: drop the Job, stop every source, quit the engines (the deep pair's too), clear the Queue. */
+  async stop(): Promise<void> {
+    await this.deepPool.stop();
     return this.serial(async () => {
       this.wanted = false;
       for (const feed of this.feeds.values()) feed.stop();
@@ -439,27 +347,6 @@ export class Scheduler {
       this.copies[role].backoff = RESTART_MIN_MS;
       if (!this.copies[role].engine) await this.ensureEngine(role);
     }
-  }
-
-  /** Boot: queue each persisted deep request again, its plies clamped to its Board's (a malformed ply is dropped); a
-   *  request whose Round file or Board is gone is dropped. true = some request is left. */
-  private async restoreDeep(): Promise<boolean> {
-    for (const req of [...this.site.deep]) {
-      const b = await this.deepBoard(req.tourId, req.roundId, req.boardId).catch((err: unknown) => {
-        console.error(`scheduler: deep ${req.boardId}:`, err);
-        return undefined;
-      });
-      if (!b) {
-        console.warn(`scheduler: deep request for ${req.boardId} dropped: its Board is gone`);
-        this.site.cancelDeep(req.boardId);
-        continue;
-      }
-      const bad = (ply: number) => !Number.isInteger(ply) || ply < 0 || ply >= b.plies.length;
-      for (const ply of req.left) if (bad(ply)) this.site.deepDone(req.boardId, ply);
-      const left = this.site.deepRequest(req.boardId)?.left ?? [];
-      if (left.length) this.queue.addDeep(req.tourId, req.roundId, req.boardId, req.board, left, req.at);
-    }
-    return this.site.deep.length > 0;
   }
 
   /** Inside serial only, after halt() and with no Round wanted: no restarts pending, engines quit, no search. */
@@ -536,7 +423,7 @@ export class Scheduler {
     const passOf = (i: number) => this.nextPass(b.plies[i].eval, i);
     const pass = noLegalMoves(b) ? null : passOf(latest);
     const running = this.run?.job; // already out of the Queue
-    const runs = (i: number) => !running?.deep && running?.boardId === b.id && running.ply === i; // a deep Job: other map
+    const runs = (i: number) => running?.boardId === b.id && running.ply === i;
     this.queue.setLatest(tourId, b.id, b.board, latest, this.now, pass === null, pass ?? 0);
     // Same latest ply (setLatest did nothing): it may have a Pass left that is not queued yet (the Passes changed).
     if (pass !== null && !runs(latest)) {
@@ -550,17 +437,9 @@ export class Scheduler {
     this.queue.addBackfill(tourId, b.id, missing, this.now, (i) => passOf(i)!);
   }
 
-  /** The highest Pass a Job may run at now: the top one only while no Tracked Board of any Event is being played, and
-   *  never one that is off (a running Job of a Pass just turned off is evicted). */
+  /** The highest Pass a Job may run at now: never one that is off (a running Job of a Pass just turned off is evicted). */
   private get maxPass(): number {
-    const live = !!this.liveEvent;
-    const on = this.site.settings.passes?.findLastIndex((b) => b) ?? 0;
-    return Math.min(maxPass(live), on);
-  }
-
-  /** The first Event with a Tracked Board being played. */
-  private get liveEvent(): RoundState | undefined {
-    return this.site.events.find((rs) => rs.round?.boards.some((b) => b.tracked && boardState(b) === 'live'));
+    return this.site.settings.passes?.findLastIndex((b) => b) ?? 0;
   }
 
   /** After every Queue change: publish it, then evict the running Job if the Queue says so, or start the loop. */
@@ -598,10 +477,7 @@ export class Scheduler {
         if (this.halting || !engine || this.site.settings.passes === null) return;
         const job = this.queue.next(this.maxPass);
         if (!job) return;
-        if (job.deep) {
-          await this.runDeep(engine, job);
-          this.publishQueue(); // its request's progress (left), also when it ended: no next Job publishes it
-        } else await this.runJob(engine, this.copies.multi.engine, job);
+        await this.runJob(engine, this.copies.multi.engine, job);
         this.site.setSearch(null, null);
       }
     } catch (err) {
@@ -744,148 +620,9 @@ export class Scheduler {
     }
   }
 
-  /**
-   * A deep Job. Its target is looked up again at every step, never kept: its Round may become an Event's Current Round,
-   * or stop being one, while it waits or runs (the epoch of the target it started on then refuses its eval). Read first
-   * when ArchiveRounds does not hold its Round. Any stop (eviction, halt, restart) or refusal puts it back at the front
-   * of the deep map while its request still wants the ply; a Complete eval always replaces the ply's eval (forced: no
-   * keep-the-longer rule). Never the Dead-letter queue, the evict path or a next Pass.
-   */
-  private async runDeep(engine: Engine, job: Job): Promise<void> {
-    const { boardId, ply } = job;
-    const labels = { tier: job.tier, pass: String(job.pass) };
-    let read: 'held' | 'missing' | 'failed' = 'held';
-    if (!this.deepTarget(job)) {
-      this.opening = job;
-      try {
-        read = (await this.site.archive.open(job.tourId, job.roundId!)) ? 'held' : 'missing';
-      } catch (err) {
-        console.error(`scheduler: deep ${boardId}:`, err);
-        read = 'failed';
-      }
-      this.opening = null;
-    }
-    if (this.halting || this.copies.main.engine !== engine) return void this.requeueDeep(job);
-    if (!this.wants(job)) return void jobs.inc({ ...labels, outcome: 'dropped' }); // cancelled while its Round was read
-    // A wake() while the Round was read found no Run to preempt: a regular Job waits now, or the deep Pass is gated.
-    if (this.queue.preempt(job, this.maxPass)) return void this.requeueDeep(job);
-    if (read === 'failed') {
-      // An unreadable Round file counts as a crash of the ply: after MAX_CRASHES the request ends (no hot loop).
-      if (this.queue.crashedDeep(job)) return;
-      return this.endDeep(job, `its Round file is unreadable`);
-    }
-    if (read === 'missing') return this.endDeep(job, 'its Round file is gone');
-    const target = this.deepTarget(job);
-    if (!target) return void this.requeueDeep(job); // read, but released meanwhile (about to become current)
-    const b = target.board(boardId);
-    if (!b) return this.endDeep(job, 'its Board is gone');
-    if (ply >= b.plies.length) {
-      console.warn(`scheduler: deep ${boardId}:${ply} dropped: no such ply`); // a correction took it away
-      this.site.deepDone(boardId, ply);
-      jobs.inc({ ...labels, outcome: 'dropped' });
-      return this.idleWhenDone();
-    }
-    const moves = b.plies.slice(1, ply + 1).map((p) => p.move!.uci);
-    const multi = this.copies.multi.engine;
-    const { run, r, mr, ended, evicted } = await this.search(engine, multi, job, moves, target.epoch(boardId));
-    if (!r) {
-      // The engine died. A Job we stopped (halt, restart) is not its crash; nor is one no longer wanted.
-      if (ended === 'drop' || ended === 'restart' || !this.wants(job))
-        return void jobs.inc({ ...labels, outcome: this.requeueDeep(job) ? 'interrupted' : 'dropped' });
-      if (this.queue.crashedDeep(job)) return void jobs.inc({ ...labels, outcome: 'crashed' });
-      console.warn(`scheduler: deep ${boardId}:${ply} given up after ${MAX_CRASHES} crashes`);
-      this.site.deepDone(boardId, ply);
-      jobs.inc({ ...labels, outcome: 'dropped' });
-      return this.idleWhenDone();
-    }
-    if (ended) {
-      // Evicted (upgrade), halted or restarted: discarded, searched again in full.
-      const back = this.requeueDeep(job);
-      if (ended === 'preempt' && evicted) {
-        evictions.inc({ reason: evicted });
-        this.noteEviction(job, evicted, this.deepTarget(job)?.board(boardId)?.plies[ply]?.eval?.depth ?? null);
-        return void jobs.inc({ ...labels, outcome: 'discarded' });
-      }
-      return void jobs.inc({ ...labels, outcome: back ? 'interrupted' : 'dropped' });
-    }
-    const e = toEval(r, ply, run.fen, 'complete', mr);
-    if (!e) {
-      jobs.inc({ ...labels, outcome: 'empty' });
-      this.site.deepDone(boardId, ply); // an empty search is not searched again
-      return this.idleWhenDone();
-    }
-    const record = { ...e, nodes: run.budget };
-    const now = this.deepTarget(job);
-    if (!now?.setEval(boardId, ply, record, run.epoch)) {
-      jobs.inc({ ...labels, outcome: 'discarded' });
-      const n = now?.board(boardId)?.plies.length;
-      if (n === undefined || ply < n) return void this.requeueDeep(job); // stale: a correction, or its Round moved
-      this.site.deepDone(boardId, ply); // a correction took the ply away
-      return this.idleWhenDone();
-    }
-    jobs.inc({ ...labels, outcome: 'recorded' });
-    this.recordJob(job, this.now - run.startedAt, 'complete', record, run);
-    this.site.deepDone(boardId, ply);
-    this.idleWhenDone();
-  }
-
-  /** The deep request of the Job's Board ends: its Round file or Board is gone. */
-  private endDeep(job: Job, why: string): void {
-    console.warn(`scheduler: deep request for ${job.boardId} dropped: ${why}`);
-    this.queue.cancelDeep(job.boardId);
-    this.site.cancelDeep(job.boardId);
-    jobs.inc({ tier: job.tier, pass: String(job.pass), outcome: 'dropped' });
-    this.idleWhenDone();
-  }
-
-  /** Where a deep Job's eval goes now: its Event's RoundState while its Round is current, else ArchiveRounds while it
-   *  holds the Round; null: neither (the Round file is not read yet). */
-  private deepTarget(job: Pick<Job, 'tourId' | 'roundId'>): EvalTarget | null {
-    const rs = this.site.event(job.tourId);
-    if (rs?.round && rs.round.roundId === job.roundId) return rs;
-    return this.site.archive.round(job.tourId, job.roundId!) ? this.site.archive : null;
-  }
-
-  /** That Board as its deep Jobs would see it now: in its Event's Current Round, else in its Round file. */
-  private async deepBoard(tourId: string, roundId: string, boardId: string): Promise<Readonly<T.Board> | undefined> {
-    const rs = this.site.event(tourId);
-    if (rs?.round?.roundId === roundId) return rs.board(boardId);
-    return (await this.site.archive.open(tourId, roundId))?.boards.find((b) => b.id === boardId);
-  }
-
-  /** The Board's deep request still wants the Job's ply (not cancelled or done). */
-  private wants(job: Job): boolean {
-    const req = this.site.deepRequest(job.boardId);
-    return !!req && req.roundId === job.roundId && req.left.includes(job.ply);
-  }
-
-  /** Back to the front of the deep map, while still wanted. */
-  private requeueDeep(job: Job): boolean {
-    return this.wants(job) && this.queue.requeueDeep(job);
-  }
-
-  /** Stop that Board's deep Job if it runs (or its Round is being read): it is requeued while still wanted. */
-  private async haltDeep(boardId: string): Promise<void> {
-    const job = this.run?.job ?? this.opening;
-    if (job?.deep && job.boardId === boardId) await this.halt('drop');
-  }
-
-  /** From the search loop, after a deep request may have ended: quit the engines once nothing is left. */
-  private idleWhenDone(): void {
-    if (!this.someWork) void this.serial(() => this.idleIfDone());
-  }
-
-  /** Inside serial only: with no Round and no deep request left, quit the engines (as when the last Event goes). */
-  private async idleIfDone(): Promise<void> {
-    if (!this.wanted || this.someWork) return;
-    this.wanted = false;
-    await this.halt('drop');
-    await this.idleEngines();
-  }
-
-  /** Some Event has a Round, or a deep request is pending: keep the engines running. */
+  /** Some Event has a Round: keep the engines running. */
   private get someWork(): boolean {
-    return this.site.events.some((rs) => rs.round) || this.site.deep.length > 0;
+    return this.site.events.some((rs) => rs.round);
   }
 
   private noteEviction(job: Job, reason: Eviction, depth: number | null): void {

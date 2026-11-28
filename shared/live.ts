@@ -15,6 +15,8 @@ export function applyEvent(s: Snapshot | null, e: SseEvent): Snapshot | null {
   switch (e.type) {
     case 'search':
       return { ...s, search: e.search };
+    case 'deep-search':
+      return { ...s, deepSearch: e.deep };
     case 'queue':
       return { ...s, queue: e.queue };
     case 'stream-status':

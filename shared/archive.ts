@@ -1,4 +1,3 @@
-import { DEEP_PASS } from './passes.js';
 import type { Board, QueueView, Round, Snapshot } from './types.js';
 
 /** Lichess game, round and tournament ids. Checked before an id from a URL reaches a file path. */
@@ -86,6 +85,7 @@ export function archiveSnapshot(r: Round): Snapshot {
     event: { tourId: r.tourId, name: r.eventName || r.tourId, link: '' },
     round: r,
     search: null,
+    deepSearch: null,
     queue: { current: [], backfill: 0, deferred: [], deep: [] },
     stream: null,
   };
@@ -98,12 +98,12 @@ export function deepInRound(deep: QueueView['deep'] | undefined, round: Round | 
 }
 
 /** An archived Round's Snapshot with what the live stream (`live`) says of its deep analysis: the deep requests of its
- *  Boards, and the running search while it is a deep Job of one of them. The same object when there is neither. */
+ *  Boards, and the deep search while it is on one of them. The same object when there is neither. */
 export function withDeep(snap: Snapshot, live: Snapshot | null): Snapshot {
   const ids = new Set(snap.round?.boards.map((b) => b.id));
   const deep = live?.queue.deep.filter((d) => ids.has(d.boardId)) ?? [];
-  const s = live?.search ?? null;
-  const search = s && s.pass === DEEP_PASS && ids.has(s.boardId) ? s : null;
-  if (!deep.length && !search && !snap.queue.deep.length && !snap.search) return snap;
-  return { ...snap, search, queue: { ...snap.queue, deep } };
+  const s = live?.deepSearch ?? null;
+  const deepSearch = s && ids.has(s.boardId) ? s : null;
+  if (!deep.length && !deepSearch && !snap.queue.deep.length && !snap.deepSearch) return snap;
+  return { ...snap, deepSearch, queue: { ...snap.queue, deep } };
 }

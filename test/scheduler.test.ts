@@ -10,8 +10,8 @@ import type { GameUpdate } from '../src/lichess/stream.js';
 import type { RoundState } from '../src/round-state.js';
 import { SiteState } from '../src/site-state.js';
 import { dataStore, type DataStore } from '../src/store.js';
-import { DEEP_PASS, type PassNodes } from '../shared/passes.js';
-import { MAX_CRASHES, type Job } from '../shared/queue.js';
+import { type PassNodes } from '../shared/passes.js';
+import { MAX_CRASHES } from '../shared/queue.js';
 import { RESTART_MIN_MS, Scheduler } from '../src/scheduler.js';
 import { val } from './helpers/metric.js';
 import { ReplaySource } from './helpers/replay-source.js';
@@ -68,7 +68,7 @@ const upd = (gameId: string, uci: string[], result: T.Result = '*'): GameUpdate 
   status: result === '*' ? 'ongoing' : 'finished',
 });
 
-let dir: string, logFile: string, multiLog: string, t: number;
+let dir: string, logFile: string, multiLog: string, deepLog: string, deepMultiLog: string, t: number;
 let site: SiteState,
   state: RoundState,
   sched: Scheduler,
@@ -94,6 +94,9 @@ function setup(
     init?: { state: T.PersistedState | null; rounds?: ReadonlyMap<string, T.Round> };
     fetchOpening?: (uci: readonly string[]) => Promise<string | null>;
     store?: DataStore; // default: one that saves nothing and has no Round files
+    deepNodes?: number; // default 20_000: 20 ms per ply
+    deepArgs?: string[]; // the deep main copy (its own log: deepLog)
+    deepMultiArgs?: string[]; // the deep multi copy (deepMultiLog, --offset 5)
   } = {},
 ) {
   site = new SiteState(
@@ -132,6 +135,14 @@ function setup(
       return () => clearTimeout(h);
     },
     passNodes: budgets as unknown as PassNodes,
+    deepNodes: opts.deepNodes ?? 20_000,
+    deepLaunch: (_cfg, role) =>
+      Engine.start(process.execPath, {
+        args:
+          role === 'main'
+            ? [FAKE, '--log', deepLog, '--ply-score', ...(opts.deepArgs ?? [])]
+            : [FAKE, '--log', deepMultiLog, '--ply-score', '--offset', '5', ...(opts.deepMultiArgs ?? [])],
+      }),
     source: (id) => (sourceIds.push(id), sources.push((src = srcOf[id] = new ReplaySource([]))), src),
     now: () => t,
     fetchOpening: opts.fetchOpening,
@@ -193,6 +204,8 @@ beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'scheduler-'));
   logFile = join(dir, 'uci.log');
   multiLog = join(dir, 'multi.log');
+  deepLog = join(dir, 'deep.log');
+  deepMultiLog = join(dir, 'deep-multi.log');
   sources = [];
   srcOf = {};
   sourceIds = [];
@@ -1198,220 +1211,148 @@ describe('Scheduler deep analysis', () => {
     startsAt: null,
     boards,
   });
-  /** The evals' ms (msOfEval) of that Board in its Round file (null: no eval), once every write is done. */
-  const fileMs = async (tourId: string, roundId: string, boardId: string) => {
+  /** That Board's evals in its Round file, once every write is done. */
+  const fileEvals = async (tourId: string, roundId: string, boardId: string) => {
     await site.saved();
     const r = await store.loadRound(tourId, roundId);
-    return r!.boards
-      .find((b) => b.id === boardId)!
-      .plies.map((p) => (p.eval?.kind === 'complete' ? msOfEval(p.eval) : null));
+    return r!.boards.find((b) => b.id === boardId)!.plies.map((p) => p.eval);
   };
-  const deepQueue = () => (sched as unknown as { queue: { deep(): Job[] } }).queue.deep();
-  const regularIdle = () => sched.running === null && !sched.passCounts[0] && !sched.passCounts[1];
-  const settled = () => poll(() => sched.deep.length === 0 && sched.running === null, 5000);
-  const deepSearch = (id: string, ply: number) => searching(id, ply) && site.snapshot().search?.pass === DEEP_PASS;
+  /** The evals' ms (msOfEval) of that Board in its Round file (null: no Complete eval). */
+  const fileMs = async (tourId: string, roundId: string, boardId: string) =>
+    (await fileEvals(tourId, roundId, boardId)).map((e) => (e?.kind === 'complete' ? msOfEval(e) : null));
+  const deepPositions = (file = deepLog) => readLog(file).filter((l) => l.startsWith('position '));
+  const settled = () => poll(() => sched.deep.length === 0 && sched.copyState('deep_main') === null, 5000);
+  const lane = (role: 'main' | 'multi') => site.snapshot().deepSearch?.[role] ?? null;
+  const LAST_FIRST = [
+    'position startpos moves e2e4 e7e5 g1f3',
+    'position startpos moves e2e4 e7e5',
+    'position startpos moves e2e4',
+    'position startpos',
+  ];
 
   beforeEach(() => {
     store = dataStore(join(dir, 'data', 'state.json'));
   });
 
-  it('fills every ply of an archived Board of no Event and writes its Round file; engines run only meanwhile', async () => {
+  it('searches every ply of an archived Board last first on its own pair, and writes its Round file', async () => {
     const recorded = await outcomes('recorded', '2');
     await store.saveRound(round('T9', 'R0', [board('z1', E4), board('z2', FOOLS, { board: 2, result: '0-1' })]));
-    setup({ store, passesMs: [5, 10, 20] });
+    setup({ store, passesMs: [5, 10, null] });
     expect(await sched.requestDeep('T9', 'R0', 'nope')).toBe('unknown board');
     expect(await sched.requestDeep('T9', 'R9', 'z1')).toBe('unknown board');
-    expect(sched.copyState('main')).toBeNull();
+    expect(sched.copyState('deep_main')).toBeNull();
     expect(await sched.requestDeep('T9', 'R0', 'z1')).toBe('ok');
-    expect(sched.copyState('main')).toBe('up');
+    expect([sched.copyState('deep_main'), sched.copyState('deep_multi')]).toEqual(['up', 'up']);
+    expect(sched.copyState('main')).toBeNull(); // the live pair is not needed
     expect(sched.deep).toEqual([{ tourId: 'T9', roundId: 'R0', boardId: 'z1', board: 1, left: 4, total: 4 }]);
+    expect(site.deep[0].left).toEqual([3, 2, 1, 0]);
     await settled();
-    expect(await fileMs('T9', 'R0', 'z1')).toEqual([20, 20, 20, 20]);
+    const evals = await fileEvals('T9', 'R0', 'z1');
+    expect(evals.map((e) => [e?.kind, e?.nodes])).toEqual(Array(4).fill(['complete', 20_000]));
+    expect(evals.every((e) => e?.multi?.lines.length === 5)).toBe(true); // the deep multi copy's Lines: MultiPV 5
+    for (const file of [deepLog, deepMultiLog]) {
+      expect(deepPositions(file)).toEqual(LAST_FIRST);
+      const log = readLog(file);
+      expect(log.filter((l) => l === 'ucinewgame')).toHaveLength(1); // once, at the start of the run
+      expect(log).toContain('setoption name Hash value 512');
+      expect(log.filter((l) => l.startsWith('go '))).toEqual(Array(4).fill('go nodes 20000'));
+    }
+    expect(readLog(deepMultiLog)).toContain('setoption name MultiPV value 5'); // fixed, not the Lines setting (3)
     expect((await outcomes('recorded', '2')) - recorded).toBe(4);
-    expect(sched.timing[DEEP_PASS].jobs).toBe(4);
-    await poll(() => sched.copyState('main') === null); // nothing left
+    expect(sched.timing[2].jobs).toBe(4);
+    expect(site.snapshot().deepSearch).toBeNull();
     expect(await sched.requestDeep('T9', 'R0', 'z2')).toBe('ok');
     expect(sched.deep[0]).toMatchObject({ left: 4, total: 4 }); // the final mate position is not searched
     await settled();
     expect(await fileMs('T9', 'R0', 'z2')).toEqual([20, 20, 20, 20, null]);
-    expect(await fileMs('T9', 'R0', 'z1')).toEqual([20, 20, 20, 20]);
   });
 
-  it("publishes each request's progress in the Queue view: request, every recorded ply, its end, cancel, boot", async () => {
-    await store.saveRound(round('T1', 'R0', [board('z1', E4), board('z2', E4, { board: 2 })]));
-    setup({ store, passesMs: [5, 10, 20] });
-    const seen: string[] = [];
-    site.on('event', (_t, e) => {
-      if (e.type !== 'queue') return;
-      const s = JSON.stringify(e.queue.deep);
-      if (seen.at(-1) !== s) seen.push(s);
-    });
+  it('runs alongside live analysis: neither waits for the other', async () => {
+    await store.saveRound(round('T1', 'R0', [board('z1', E4)]));
+    setup({ store, topN: 1, passesMs: [5, 10, null], deepNodes: 5_000_000 });
+    await sched.startRound('T1', roundInfo('R1', ['g1']), null);
+    expect(await sched.requestDeep('T1', 'R0', 'z1')).toBe('ok');
+    await until(() => lane('main')?.ply === 3 && lane('multi')?.ply === 3);
+    expect(site.snapshot().deepSearch).toMatchObject({ boardId: 'z1', engine: 'FakeEngine' });
+    src.push(upd('g1', ['e2e4', 'e7e5'])); // g1 is live
+    await poll(() => complete('g1', 2) && complete('g1', 1));
+    expect(lane('main')?.ply).toBe(3); // still on its first ply
+    expect(sched.evictions).toEqual([]);
+    expect(queueView().deep).toEqual([{ boardId: 'z1', left: 4, total: 4 }]);
+  });
+
+  it('refuses a Board that can still change; resume with nothing left; restart does them all', async () => {
+    await store.saveRound(round('T1', 'R0', [board('z1', E4), board('z3', E4, { board: 3, result: '*' })]));
+    setup({ store, topN: 1, passesMs: [5, 10, null] });
+    await sched.startRound('T1', roundInfo('R1', ['g1']), null);
+    src.push(upd('g1', E4));
+    await poll(() => complete('g1', 3));
+    expect(await sched.requestDeep('T1', 'R1', 'g1')).toBe('live board');
+    expect(await sched.requestDeep('T1', 'R0', 'z3')).toBe('ok'); // archived: it can't change any more
     expect(await sched.requestDeep('T1', 'R0', 'z1')).toBe('ok');
     await settled();
-    expect(seen.map((x) => JSON.parse(x))).toEqual([
-      ...[4, 3, 2, 1].map((left) => [{ boardId: 'z1', left, total: 4 }]),
-      [], // the last ply: no next Job publishes it
-    ]);
-    expect(queueView().deep).toEqual([]);
-
-    await sched.setPasses(on([5, 10, 5000]));
-    expect(await sched.requestDeep('T1', 'R0', 'z2')).toBe('ok');
-    await until(() => deepSearch('z2', 0));
-    expect(queueView().deep).toEqual([{ boardId: 'z2', left: 4, total: 4 }]);
-    await sched.stop();
-    await site.saved();
-    setup({ store, passesMs: [5, 10, 5000], init: { state: await store.load() } });
-    await sched.resume();
-    expect(queueView().deep).toEqual([{ boardId: 'z2', left: 4, total: 4 }]); // restored at boot
-    expect(await sched.cancelDeep('z2')).toBe(true);
-    expect(queueView().deep).toEqual([]);
+    expect(await sched.requestDeep('T1', 'R0', 'z1', 'resume')).toBe('nothing left');
+    expect(await sched.requestDeep('T1', 'R0', 'z1', 'restart')).toBe('ok');
+    expect(sched.deep[0]).toMatchObject({ left: 4, total: 4 });
+    src.push(upd('g1', E4, '1-0')); // over
+    await poll(() => site.event('T1')!.board('g1')!.result === '1-0');
+    expect(await sched.requestDeep('T1', 'R1', 'g1')).toBe('ok');
+    await settled();
+    expect([0, 1, 2, 3].map((p) => msOf('g1', p))).toEqual([20, 20, 20, 20]);
   });
 
-  it('refuses a request while the deep Pass is off', async () => {
-    await store.saveRound(round('T1', 'R0', [board('z1', E4)]));
-    setup({ store, passesMs: [5, 10, null] });
-    expect(await sched.requestDeep('T1', 'R0', 'z1')).toBe('pass 3 off');
-    expect(sched.deep).toEqual([]);
-  });
-
-  it('deepens a finished Tracked Board of the Current Round, over its Pass 1 and 2 evals', async () => {
-    setup({ store, topN: 1, passesMs: [5, 10, 20] });
+  it('holds the first half of a ply until the other lands, then writes it once, with both', async () => {
+    setup({ store, topN: 1, passesMs: [5, 10, null], deepMultiArgs: ['--nps', '100'] }); // multi: 200 ms a ply
     await sched.startRound('T1', roundInfo('R1', ['g1']), null);
     src.push(upd('g1', E4, '1-0'));
-    await poll(() => regularIdle() && [1, 2, 3].every((p) => msOf('g1', p) === 10));
-    expect(msOf('g1', 0)).toBe(5);
-    const sent: number[] = [];
-    site.on('event', (_t, e) => e.type === 'ply' && msOfEval(e.ply.eval) === 20 && sent.push(e.index));
+    await poll(() => complete('g1', 3) && sched.running === null);
+    const sent: [number, number | undefined][] = [];
+    site.on('event', (_t, e) => {
+      if (e.type === 'ply' && e.ply.eval?.nodes === 20_000) sent.push([e.index, e.ply.eval.multi?.lines.length]);
+    });
     expect(await sched.requestDeep('T1', 'R1', 'g1')).toBe('ok');
+    await until(() => (lane('main')?.ply ?? 9) < (lane('multi')?.ply ?? -1)); // main runs ahead
+    expect(evalOf('g1', 3)?.nodes).not.toBe(20_000); // main's half of ply 3 waits for multi's
     await settled();
-    expect([0, 1, 2, 3].map((p) => evalOf('g1', p))).toEqual(
-      Array(4).fill(expect.objectContaining({ kind: 'complete', nodes: 20_000 })),
-    );
-    expect(sent).toEqual([0, 1, 2, 3]);
-    expect(await fileMs('T1', 'R1', 'g1')).toEqual([20, 20, 20, 20]);
-    expect(sched.passCounts).toEqual([]);
+    expect(sent).toEqual([3, 2, 1, 0].map((p) => [p, 5]));
   });
 
-  it('replaces an eval that searched longer than the deep Pass', async () => {
-    const long: T.Eval = { score: { cp: 1 }, depth: 40, kind: 'complete', bestmove: null, lines: [], ms: 1e6 };
-    const r1 = round('T1', 'R1', [board('g1', E4, { tracked: true }, long)]);
-    const init = {
-      ...persisted([]),
-      events: [{ event: EVENT_T1, topN: 1, current: { tourId: 'T1', roundId: 'R1' }, dead: [] }],
-    };
-    setup({ store, passesMs: [5, 10, 20], init: { state: init, rounds: new Map([['T1', r1]]) } });
-    await sched.resume();
-    expect(await sched.requestDeep('T1', 'R1', 'g1')).toBe('ok');
-    await settled();
-    expect([0, 1, 2, 3].map((p) => [msOf('g1', p), evalOf('g1', p)?.depth])).toEqual(Array(4).fill([20, 3]));
-  });
-
-  it('holds deep Jobs while a Tracked Board is live, gives way when one goes live, and resumes after', async () => {
-    const upgrade = await val(evictions, { reason: 'upgrade' });
+  it('Stop kills both processes and drops the rest; resume does the unsearched plies, restart all', async () => {
     await store.saveRound(round('T1', 'R0', [board('z1', E4)]));
-    setup({ store, topN: 1, passesMs: [5, 10, 5000] });
-    await sched.startRound('T1', roundInfo('R1', ['g1']), null);
-    await poll(regularIdle);
-    expect(sched.deepHeld).toBeNull(); // no request
+    setup({ store, passesMs: [5, 10, null], deepMultiArgs: ['--nps', '100'] });
     expect(await sched.requestDeep('T1', 'R0', 'z1')).toBe('ok');
-    await until(() => deepSearch('z1', 0));
-    expect(sched.deepHeld).toBeNull(); // running
-    src.push(upd('g1', ['e2e4'])); // g1 is live
-    await poll(() => sched.evictions[0]?.boardId === 'z1');
-    expect(sched.evictions[0]).toMatchObject({ boardId: 'z1', ply: 0, reason: 'upgrade', depth: null });
-    expect((await val(evictions, { reason: 'upgrade' })) - upgrade).toBe(1);
-    await poll(() => regularIdle() && complete('g1', 1));
-    await new Promise((r) => setTimeout(r, 50));
-    expect(sched.running).toBeNull(); // held
-    expect(sched.deepHeld).toEqual({ reason: 'live', tourId: 'T1', name: 'E' });
-    expect(deepQueue().map((j) => j.ply)).toEqual([0, 1, 2, 3]);
-    expect(sched.deep[0].left).toBe(4);
-    src.push(upd('g1', ['e2e4'], '1-0')); // over: nothing is live
-    await until(() => deepSearch('z1', 0));
-    await sched.setPasses(on([5, 10, null]));
-    expect(sched.deepHeld).toEqual({ reason: 'pass 3 off' });
-  });
-
-  it('a Round swap of its Event while a deep Job of an archived Round runs loses no ply', async () => {
-    await store.saveRound(round('T1', 'R0', [board('z1', E4)]));
-    setup({ store, topN: 1, passesMs: [5, 10, 5000] });
-    expect(await sched.requestDeep('T1', 'R0', 'z1')).toBe('ok');
-    await until(() => deepSearch('z1', 0));
-    await sched.setPasses(on([5, 10, 20])); // from the next Job
-    await sched.startRound('T1', roundInfo('R1', ['g1']), null); // its Pass 0 Job evicts the deep one
+    await poll(() => sched.deep[0]?.left === 3);
+    expect(queueView().deep).toEqual([{ boardId: 'z1', left: 3, total: 4 }]);
+    expect(await sched.cancelDeep('z1')).toBe(true);
+    expect([sched.deep, queueView().deep, site.snapshot().deepSearch]).toEqual([[], [], null]);
+    expect(sched.copyState('deep_main')).toBeNull();
+    expect(readLog(deepLog)).not.toContain('quit'); // killed
+    expect(await sched.cancelDeep('z1')).toBe(false);
+    expect(await fileMs('T1', 'R0', 'z1')).toEqual([null, null, null, 20]);
+    expect(await sched.requestDeep('T1', 'R0', 'z1', 'resume')).toBe('ok');
+    expect(sched.deep[0]).toMatchObject({ left: 3, total: 3 });
     await settled();
     expect(await fileMs('T1', 'R0', 'z1')).toEqual([20, 20, 20, 20]);
-    expect(complete('g1', 0)).toBe(true);
+    expect(deepPositions().slice(-3)).toEqual(LAST_FIRST.slice(1));
+    expect(readLog(deepLog).filter((l) => l === 'ucinewgame')).toHaveLength(2); // one per run
   });
 
-  it('a Round swap moves the deep Jobs of the replaced Round to its Round file, losing nothing', async () => {
-    setup({ store, topN: 1, passesMs: [5, 10, 5000] });
-    await sched.startRound('T1', roundInfo('R1', ['g1']), null);
-    src.push(upd('g1', E4, '1-0'));
-    await poll(regularIdle);
-    expect(await sched.requestDeep('T1', 'R1', 'g1')).toBe('ok');
-    await until(() => deepSearch('g1', 0));
-    await stopBoth(); // ply 0 ends early, recorded in the Current Round
-    await until(() => deepSearch('g1', 1));
-    expect(msOf('g1', 0)).toBe(5000);
-    await sched.setPasses(on([5, 10, 20]));
-    await sched.startRound('T1', roundInfo('R2', ['h1']), null); // halts ply 1: requeued
-    expect(sched.deep[0]).toMatchObject({ roundId: 'R1', left: 3 });
-    await settled();
-    expect(await fileMs('T1', 'R1', 'g1')).toEqual([5000, 20, 20, 20]);
-    expect(state.round!.roundId).toBe('R2');
-  });
-
-  it('a Round under deep analysis that becomes current again opens with its deep evals and goes on there', async () => {
-    const r1 = round('T1', 'R1', [board('g1', E4, { tracked: true })]);
-    await store.saveRound(r1);
-    setup({ store, topN: 1, passesMs: [5, 10, 5000] });
-    expect(await sched.requestDeep('T1', 'R1', 'g1')).toBe('ok');
-    await until(() => deepSearch('g1', 0));
-    await stopBoth();
-    await until(() => deepSearch('g1', 1));
-    await sched.setPasses(on([5, 10, 20]));
-    await sched.startRound('T1', roundInfo('R1', ['g1']), null, r1); // r1 is stale: the held copy is opened
-    expect(msOf('g1', 0)).toBe(5000);
-    await settled();
-    expect([0, 1, 2, 3].map((p) => msOf('g1', p))).toEqual([5000, 20, 20, 20]);
-    expect(await fileMs('T1', 'R1', 'g1')).toEqual([5000, 20, 20, 20]);
-  });
-
-  it('removing the Event keeps its deep requests, and the engines while they last', async () => {
-    setup({ store, topN: 1, passesMs: [5, 10, 5000] });
-    await sched.startRound('T1', roundInfo('R1', ['g1']), null);
-    src.push(upd('g1', E4, '1-0'));
-    await poll(regularIdle);
-    expect(await sched.requestDeep('T1', 'R1', 'g1')).toBe('ok');
-    await until(() => deepSearch('g1', 0));
-    await sched.setPasses(on([5, 10, 20]));
-    await sched.removeEvent('T1'); // halts ply 0: its Round goes to the Archive
-    expect(site.event('T1')).toBeUndefined();
-    expect(sched.deep).toMatchObject([{ boardId: 'g1', left: 4 }]);
-    expect(sched.copyState('main')).toBe('up');
-    await settled();
-    expect(await fileMs('T1', 'R1', 'g1')).toEqual([20, 20, 20, 20]);
-    await poll(() => sched.copyState('main') === null);
-  });
-
-  it('a restart resumes each request where it was', async () => {
+  it('a restart resumes at the next unwritten ply, with a cold table', async () => {
     await store.saveRound(round('T1', 'R0', [board('z1', E4)]));
-    setup({ store, passesMs: [5, 10, 5000] });
+    setup({ store, passesMs: [5, 10, null], deepMultiArgs: ['--nps', '100'] });
     expect(await sched.requestDeep('T1', 'R0', 'z1')).toBe('ok');
-    await until(() => deepSearch('z1', 0));
-    await stopBoth(); // ply 0 ends early
-    await until(() => deepSearch('z1', 1));
+    await poll(() => sched.deep[0]?.left === 3);
     await sched.stop();
     await site.saved();
-    setup({ store, passesMs: [5, 10, 20], init: { state: await store.load() } });
+    setup({ store, passesMs: [5, 10, null], init: { state: await store.load() } });
     expect(sched.deep).toEqual([{ tourId: 'T1', roundId: 'R0', boardId: 'z1', board: 1, left: 3, total: 4 }]);
     await sched.resume();
     await settled();
-    expect(await fileMs('T1', 'R0', 'z1')).toEqual([5000, 20, 20, 20]);
+    expect(await fileMs('T1', 'R0', 'z1')).toEqual([20, 20, 20, 20]);
+    expect(deepPositions().slice(-3)).toEqual(LAST_FIRST.slice(1));
   });
 
-  it('drops a restored request whose Round file is gone, and clamps the plies of another to its Board', async () => {
+  it('drops a restored request whose Round file is gone, and malformed plies of another', async () => {
     await store.saveRound(round('T1', 'R0', [board('z1', E4)]));
     const req = (boardId: string, roundId: string, left: number[]) => ({
       tourId: 'T1',
@@ -1424,157 +1365,57 @@ describe('Scheduler deep analysis', () => {
     });
     const init = { ...persisted([]), deep: [req('z1', 'R0', [2, 3, 9]), req('q1', 'R8', [0])] };
     vi.spyOn(console, 'warn').mockImplementation(() => {});
-    setup({ store, passesMs: [5, 10, 20], init: { state: init } });
+    setup({ store, passesMs: [5, 10, null], init: { state: init } });
     await sched.resume();
     expect(sched.deep).toMatchObject([{ boardId: 'z1', left: 2 }]);
     await settled();
     expect(await fileMs('T1', 'R0', 'z1')).toEqual([null, null, 20, 20]);
   });
 
-  it('cancel stops the running deep Job and drops the rest; the engines quit with nothing left', async () => {
-    await store.saveRound(round('T1', 'R0', [board('z1', E4)]));
-    setup({ store, passesMs: [5, 10, 5000] });
-    expect(await sched.requestDeep('T1', 'R0', 'z1')).toBe('ok');
-    await until(() => deepSearch('z1', 0));
-    expect(await sched.cancelDeep('z1')).toBe(true);
-    expect([sched.running, sched.deep, deepQueue()]).toEqual([null, [], []]);
-    expect(sched.copyState('main')).toBeNull();
-    expect(await sched.cancelDeep('z1')).toBe(false);
-    expect(await fileMs('T1', 'R0', 'z1')).toEqual([null, null, null, null]);
+  it('a Round under deep analysis that becomes current again goes on there: a refused write is searched again', async () => {
+    const r1 = round('T1', 'R1', [board('g1', E4, { tracked: true })]);
+    await store.saveRound(r1);
+    setup({ store, topN: 1, passesMs: [5, 10, null], deepMultiArgs: ['--nps', '100'] });
+    expect(await sched.requestDeep('T1', 'R1', 'g1')).toBe('ok');
+    await poll(() => sched.deep[0]?.left === 3);
+    await sched.startRound('T1', roundInfo('R1', ['g1']), null, r1); // r1 is stale: the held copy is opened
+    expect(msOf('g1', 3)).toBe(20);
+    await settled();
+    expect([0, 1, 2, 3].map((p) => msOf('g1', p))).toEqual([20, 20, 20, 20]);
+    expect(await fileMs('T1', 'R1', 'g1')).toEqual([20, 20, 20, 20]);
   });
 
-  it('a repeat request restarts the Board', async () => {
+  it('a repeat request replaces the old one', async () => {
     await store.saveRound(round('T1', 'R0', [board('z1', E4)]));
-    setup({ store, passesMs: [5, 10, 5000] });
+    setup({ store, passesMs: [5, 10, null], deepMultiArgs: ['--nps', '100'] });
     expect(await sched.requestDeep('T1', 'R0', 'z1')).toBe('ok');
-    await until(() => deepSearch('z1', 0));
-    await stopBoth();
-    await until(() => deepSearch('z1', 1));
+    await poll(() => sched.deep[0]?.left === 3);
     t = 2000;
     expect(await sched.requestDeep('T1', 'R0', 'z1')).toBe('ok');
     expect(sched.deep).toMatchObject([{ left: 4, total: 4 }]);
     expect(site.deep[0].at).toBe(2000);
-    await until(() => deepSearch('z1', 0));
+    await settled();
   });
 
-  it('gives up a ply that crashes the engine MAX_CRASHES times, never dead-lettered, and goes on', async () => {
+  it('a ply the main copy crashes on MAX_CRASHES times is given up; one the multi copy does has no Lines', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     await store.saveRound(round('T1', 'R0', [board('z1', E4)]));
-    setup({ store, passesMs: [5, 10, 20], engineArgs: ['--crash-on', 'e2e4'] });
+    setup({ store, passesMs: [5, 10, null], deepArgs: ['--crash-on', 'e2e4'] });
     expect(await sched.requestDeep('T1', 'R0', 'z1')).toBe('ok');
     await settled();
     expect(await fileMs('T1', 'R0', 'z1')).toEqual([20, null, 20, 20]);
-    expect(state.dead).toEqual([]);
-    expect(positions().filter((p) => p === 'position startpos moves e2e4')).toHaveLength(MAX_CRASHES);
-  });
+    expect(deepPositions().filter((p) => p === 'position startpos moves e2e4')).toHaveLength(MAX_CRASHES);
 
-  describe('review fixes', () => {
-    /** `store`, with the read of Round R0 number `nth` (1-based) held until `open()`, or failing per `fail`. */
-    function gated(nth: number, fail: (n: number) => boolean = () => false) {
-      const real = store;
-      let open!: () => void;
-      const gate = new Promise<void>((r) => (open = r));
-      let reached!: () => void;
-      const reading = new Promise<void>((r) => (reached = r));
-      const g = { reads: 0, open: () => open(), reading };
-      store = {
-        ...real,
-        async loadRound(tourId, roundId) {
-          if (roundId === 'R0' && ++g.reads >= nth) {
-            if (g.reads === nth) {
-              reached();
-              await gate;
-            }
-            if (fail(g.reads)) throw new Error('EIO');
-          }
-          return real.loadRound(tourId, roundId);
-        },
-      };
-      return g;
-    }
-
-    it('a live position that appears while a deep Job reads its Round file runs first', async () => {
-      await store.saveRound(round('T1', 'R0', [board('z1', E4)]));
-      const g = gated(2); // 1: requestDeep's check
-      setup({ store, topN: 1, passesMs: [5, 10, 5000] });
-      await sched.startRound('T1', roundInfo('R1', ['g1']), null);
-      await poll(regularIdle);
-      expect(await sched.requestDeep('T1', 'R0', 'z1')).toBe('ok');
-      await g.reading;
-      src.push(upd('g1', ['e2e4'])); // live: its wake finds no Run to preempt
-      g.open();
-      await until(() => complete('g1', 1), 1500); // not after a 5000 ms deep search
-      expect(sched.deep[0].left).toBe(4);
-    });
-
-    it('a deep Pass turned off while a deep Job reads its Round file holds it', async () => {
-      await store.saveRound(round('T1', 'R0', [board('z1', E4)]));
-      const g = gated(2);
-      setup({ store, passesMs: [5, 10, 20] });
-      expect(await sched.requestDeep('T1', 'R0', 'z1')).toBe('ok');
-      await g.reading;
-      await sched.setPasses(on([5, 10, null]));
-      g.open();
-      await poll(() => !(sched as unknown as { busy: boolean }).busy);
-      expect(sched.running).toBeNull();
-      expect(sched.deep[0].left).toBe(4);
-      expect(await fileMs('T1', 'R0', 'z1')).toEqual([null, null, null, null]);
-    });
-
-    it('a release while a deep Job reads its Round file keeps the request', async () => {
-      await store.saveRound(round('T1', 'R0', [board('z1', E4)]));
-      const g = gated(2);
-      setup({ store, passesMs: [5, 10, 20] });
-      expect(await sched.requestDeep('T1', 'R0', 'z1')).toBe('ok');
-      await g.reading;
-      const released = site.release('T1', 'R0'); // the Follower's, outside the Scheduler
-      g.open();
-      await released;
-      await settled();
-      expect(await fileMs('T1', 'R0', 'z1')).toEqual([20, 20, 20, 20]);
-    });
-
-    it('retries a Round file read that failed, and ends the request after MAX_CRASHES failures', async () => {
-      vi.spyOn(console, 'warn').mockImplementation(() => {});
-      await store.saveRound(round('T1', 'R0', [board('z1', E4)]));
-      let g = gated(2, (n) => n === 2); // fails once
-      setup({ store, passesMs: [5, 10, 20] });
-      g.open();
-      expect(await sched.requestDeep('T1', 'R0', 'z1')).toBe('ok');
-      await settled();
-      expect(await fileMs('T1', 'R0', 'z1')).toEqual([20, 20, 20, 20]);
-      await sched.stop();
-      store = dataStore(join(dir, 'data', 'state.json'));
-      g = gated(2, (n) => n >= 2); // fails for good
-      setup({ store, passesMs: [5, 10, 20] });
-      g.open();
-      expect(await sched.requestDeep('T1', 'R0', 'z1')).toBe('ok');
-      await settled();
-      expect(g.reads).toBe(1 + MAX_CRASHES);
-    });
-
-    it('drops malformed plies of a restored request instead of searching them forever', async () => {
-      await store.saveRound(round('T1', 'R0', [board('z1', E4)]));
-      const req = { tourId: 'T1', roundId: 'R0', boardId: 'z1', board: 1, at: 1, total: 4 };
-      const left = [-1, 1.5, 'x', 2] as unknown as number[];
-      setup({ store, passesMs: [5, 10, 20], init: { state: { ...persisted([]), deep: [{ ...req, left }] } } });
-      await sched.resume();
-      expect(sched.deep).toMatchObject([{ left: 1 }]);
-      await settled();
-      expect(await fileMs('T1', 'R0', 'z1')).toEqual([null, null, 20, null]);
-    });
-
-    it("a deep Job running on a Tracked ply does not keep that ply's regular Job out of the Queue", async () => {
-      setup({ store, topN: 1, passesMs: [5, null, 5000] });
-      await sched.startRound('T1', roundInfo('R1', ['g1']), null);
-      src.push(upd('g1', E4, '1-0'));
-      await poll(regularIdle);
-      expect(await sched.requestDeep('T1', 'R1', 'g1')).toBe('ok');
-      await until(() => deepSearch('g1', 0));
-      await stopBoth();
-      await until(() => deepSearch('g1', 1));
-      await sched.setPasses(on([5, 10, 5000])); // ply 1 now has a Pass 1 to reach, while its deep Job runs
-      await poll(() => msOf('g1', 1) === 10, 1500);
-    });
+    await sched.stop();
+    setup({ store, passesMs: [5, 10, null], deepMultiArgs: ['--crash-on', 'e2e4 e7e5'] });
+    expect(await sched.requestDeep('T1', 'R0', 'z1')).toBe('ok');
+    await settled();
+    const evals = await fileEvals('T1', 'R0', 'z1');
+    expect(evals.map((e) => [msOfEval(e), e?.multi?.lines.length ?? null])).toEqual([
+      [20, 5],
+      [20, 5],
+      [20, null],
+      [20, 5],
+    ]);
   });
 });

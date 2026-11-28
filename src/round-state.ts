@@ -11,6 +11,7 @@ export interface RoundHost {
   save(): void; // state.json of every Event
   nextEpoch(): number;
   search(): T.SearchInfo | null; // the running Job's search if that Job is this Event's, else null
+  deepSearch(): T.DeepSearch | null; // site-wide
   queue(): T.QueueView; // the global Queue
   summaries(): T.EventSummary[]; // every registered Event
 }
@@ -97,6 +98,7 @@ export class RoundState implements EvalTarget {
       event: this.event,
       round: this.#round,
       search: this.host.search(),
+      deepSearch: this.host.deepSearch(),
       queue: this.host.queue(),
       stream: this.#stream,
     });

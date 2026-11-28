@@ -22,7 +22,7 @@ import type { Site } from '../site.js';
 import { LichessError } from '../lichess/api.js';
 import { register } from '../metrics.js';
 import type { SiteState } from '../site-state.js';
-import type { DeepHeld, DeepProgress, EngineState, Scheduler } from '../scheduler.js';
+import type { DeepLanes, DeepProgress, EngineState, Scheduler } from '../scheduler.js';
 
 export const COOKIE = 'kibitzer_admin';
 const MAX_AGE_MS = 7 * 24 * 3600_000;
@@ -48,7 +48,7 @@ export interface AdminDeps {
     | 'requestDeep'
     | 'cancelDeep'
     | 'deep'
-    | 'deepHeld'
+    | 'deepLanes'
   >;
   site: Pick<Site, 'add' | 'remove' | 'status' | 'setPrimary'>;
   defaultEngine: EngineConfig; // shown (and used) while no config is saved
@@ -77,6 +77,7 @@ export interface AdminStatus {
   engine: EngineConfig; // saved, else the default
   engineRunning: boolean; // the main copy
   copies: Record<EngineRole, { state: EngineState; restarts: number }>;
+  deepCopies: Record<EngineRole, { state: EngineState; restarts: number }>; // the deep pair
   timing: JobTiming[]; // per Pass (index = Pass)
   passes: PassesOn | null;
   passNodes: PassNodes; // node budget of each Pass (index = Pass)
@@ -87,8 +88,8 @@ export interface AdminStatus {
   tracked: number; // Tracked boards of every Event's Current Round
   primary: string | null;
   events: AdminEventStatus[];
-  deep: DeepProgress[]; // deep analysis requests, oldest first
-  deepHeld: DeepHeld | null; // why they wait; null: none, or they may run
+  deep: DeepProgress[]; // deep analysis requests, oldest first; the first one runs
+  deepLanes: DeepLanes; // the ply each deep lane searches (null: none)
 }
 
 const isObj = (x: unknown): x is Record<string, unknown> => typeof x === 'object' && x !== null;
@@ -240,14 +241,18 @@ export function adminRouter(deps: AdminDeps): Router {
       );
     });
   }
-  /** Deep analysis of one Board of any Round (current or archived): 204; a repeat request restarts it. */
+  /** Deep analysis of one finished Board of any Round (current or archived): 204; a repeat request replaces it. mode:
+   *  restart (default, every ply) or resume (the plies not deep-searched yet). 409: the Board can still change, or
+   *  nothing is left to resume. */
   r.post('/deep', (req, res) => {
-    const { tourId, roundId, boardId }: Record<string, unknown> = req.body ?? {};
+    const { tourId, roundId, boardId, mode = 'restart' }: Record<string, unknown> = req.body ?? {};
     const ids = [tourId, roundId, boardId];
-    if (!ids.every((x) => typeof x === 'string' && isLichessId(x)))
-      return void res.status(400).json({ error: 'expected { tourId, roundId, boardId }: Lichess ids' });
+    if (!ids.every((x) => typeof x === 'string' && isLichessId(x)) || (mode !== 'restart' && mode !== 'resume'))
+      return void res
+        .status(400)
+        .json({ error: "expected { tourId, roundId, boardId: Lichess ids, mode?: 'restart' | 'resume' }" });
     scheduler
-      .requestDeep(tourId as string, roundId as string, boardId as string)
+      .requestDeep(tourId as string, roundId as string, boardId as string, mode)
       .then(
         (why) =>
           why === 'ok' ? res.sendStatus(204) : res.status(why === 'unknown board' ? 404 : 409).json({ error: why }),
@@ -297,6 +302,10 @@ export function adminRouter(deps: AdminDeps): Router {
         main: { state: scheduler.copyState('main'), restarts: scheduler.copyRestarts('main') },
         multi: { state: scheduler.copyState('multi'), restarts: scheduler.copyRestarts('multi') },
       },
+      deepCopies: {
+        main: { state: scheduler.copyState('deep_main'), restarts: scheduler.copyRestarts('deep_main') },
+        multi: { state: scheduler.copyState('deep_multi'), restarts: scheduler.copyRestarts('deep_multi') },
+      },
       timing: scheduler.timing,
       passes: state.settings.passes,
       passNodes: scheduler.passNodes,
@@ -308,7 +317,7 @@ export function adminRouter(deps: AdminDeps): Router {
       primary,
       events,
       deep: scheduler.deep,
-      deepHeld: scheduler.deepHeld,
+      deepLanes: scheduler.deepLanes,
     };
     res.json(body);
   });

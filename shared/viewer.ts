@@ -2,7 +2,7 @@ import { Chess, DEFAULT_POSITION } from 'chess.js';
 import { winPercent, type Color, type Score } from './accuracy.js';
 import { multiOf } from './analysis.js';
 import { outcomeOf } from './archive.js';
-import { DEEP_PASS, formatNodes, nodesOf } from './passes.js';
+import { formatNodes, nodesOf } from './passes.js';
 import type { Board, PvLine, Ply, QueueView, Result, SearchInfo, Snapshot } from './types.js';
 
 /** A board position as the Viewer draws it. lastMove = [from, to] of the move into it. */
@@ -189,7 +189,7 @@ export function statusLine(board: Board, ply: number, search: SearchInfo | null,
   // k of n plies done; the running ply counts once recorded.
   const req = queue.deep.find((d) => d.boardId === board.id);
   const deep = ['Deep', ...(req ? [`${req.total - req.left}/${req.total}`] : [])];
-  if (here && search.pass === DEEP_PASS) {
+  if (here && search.deep) {
     return { state: 'deep', text: [...deep, ...(search.depth ? [`depth ${search.depth}`] : [])].join(' · ') };
   }
   if (here && search.pass > 0 && e) {

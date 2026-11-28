@@ -175,6 +175,7 @@ export interface Snapshot {
   event: RegisteredEvent | null;
   round: Round | null;
   search: SearchInfo | null;
+  deepSearch: DeepSearch | null; // site-wide: the deep lanes' searches (any Round)
   queue: QueueView;
   stream: StreamStatus | null;
 }
@@ -186,6 +187,7 @@ export type SseEvent =
   | { type: 'ply'; boardId: string; index: number; ply: Ply } // append (index = plies.length) or eval upsert
   | { type: 'result'; boardId: string; result: Result }
   | { type: 'search'; search: SearchInfo | null }
+  | { type: 'deep-search'; deep: DeepSearch | null } // site-wide
   | { type: 'queue'; queue: QueueView }
   | { type: 'stream-status'; status: StreamStatus | null }
   | { type: 'events'; events: EventSummary[] }; // site-wide: a summary changed
@@ -204,9 +206,10 @@ export interface PersistedEvent {
   dead: DeadJob[]; // Dead-letter queue (of the Current Round)
 }
 
-/** An Admin's deep analysis of one Board (of any Round: current, concluded or archived): the deep Pass on every ply
- *  in `left`. left: plies still to search, ascending (at the request: 0..latest, minus a final position with no legal
- *  moves); total: how many it started with; at: when it was requested (ms epoch). Ends when left is empty. */
+/** An Admin's deep analysis of one finished Board (of any Round: current, concluded or archived), on the deep pair
+ *  (src/deep.ts): a 100M-node search of every ply in `left`, last ply first. left: plies not written yet (at the
+ *  request: shared/deep.ts deepPlies; searched in descending order, whatever the order saved); total: how many it
+ *  started with; at: when it was requested (ms epoch). Ends when left is empty. */
 export interface DeepRequest {
   tourId: string;
   roundId: string;

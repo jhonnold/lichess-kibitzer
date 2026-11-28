@@ -115,6 +115,7 @@ const boot = async () => {
         return (src = srcOf[roundId] = all);
       },
       passNodes: [5000, 10_000, 20_000], // 5, 10 and 20 ms on the fake engine
+      deepNodes: 20_000, // 20 ms a ply
     },
     app: { sse: { throttleMs: 20 } },
     lichess: {
@@ -385,9 +386,10 @@ describe('live analysis over SSE', () => {
 
       await admin('POST', '/deep', { tourId: TOUR_F, roundId: 'pastRnd1', boardId: 'pastG102' });
       await vi.waitFor(async () => {
-        const st = (await (await get('/api/admin/status')).json()) as { deep: unknown[]; deepHeld: unknown };
-        expect([st.deep, st.deepHeld]).toEqual([[], null]);
+        const st = (await (await get('/api/admin/status')).json()) as { deep: unknown[]; deepLanes: unknown };
+        expect([st.deep, st.deepLanes]).toEqual([[], { main: null, multi: null }]);
       }, WAIT);
+      expect(srv.scheduler.engine).toBeNull(); // on the deep pair only
       const after = await archived();
       expect(after.boards[1].plies.map((p) => [p.eval?.kind, p.eval?.nodes])).toEqual(
         Array(5).fill(['complete', 20_000]),
@@ -396,6 +398,9 @@ describe('live analysis over SSE', () => {
       const deepFrames = c.events.flatMap((e) => (e.type === 'queue' ? [e.queue.deep] : []));
       expect(deepFrames).toContainEqual([{ boardId: 'pastG102', left: 5, total: 5 }]); // site-wide, on every stream
       expect(deepFrames.at(-1)).toEqual([]);
+      const searched = c.events.flatMap((e) => (e.type === 'deep-search' && e.deep?.main ? [e.deep.main.ply] : []));
+      expect([...new Set(searched)]).toEqual([4, 3, 2, 1, 0]); // last ply first
+      expect(c.events.findLast((e) => e.type === 'deep-search')).toEqual({ type: 'deep-search', deep: null });
       await c.close();
     },
     TEST_TIMEOUT,

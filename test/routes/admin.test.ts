@@ -6,9 +6,9 @@ import { probeEngine, type Engine } from '../../src/engine/engine.js';
 import type { FollowStatus } from '../../src/follower.js';
 import { LichessError, type RoundInfo } from '../../src/lichess/api.js';
 import { SiteState } from '../../src/site-state.js';
-import type { DeepHeld, DeepProgress, DeepResult, EngineState } from '../../src/scheduler.js';
+import type { CopyRole, DeepLanes, DeepProgress, DeepResult, EngineState } from '../../src/scheduler.js';
 import type { JobTiming } from '../../shared/timing.js';
-import { DEFAULT_PASSES, type EngineRole } from '../../shared/types.js';
+import { DEFAULT_PASSES } from '../../shared/types.js';
 import { engineConfig } from '../../shared/engine-config.js';
 
 const FAKE = fileURLToPath(new URL('../fixtures/fake-uci.mjs', import.meta.url));
@@ -43,17 +43,17 @@ function setup(adminPassword = 'pw') {
     discardDead: vi.fn(async (_boardId: string, ply: number) => ply === 1),
     engines: [] as Engine[],
     copyState: (): EngineState => 'up',
-    copyRestarts: (role: EngineRole) => (role === 'main' ? 2 : 1),
+    copyRestarts: (role: CopyRole) => ({ main: 2, multi: 1, deep_main: 4, deep_multi: 3 })[role],
     timing: [] as JobTiming[],
     passCounts: [] as number[],
     passNodes: [1e6, 1e7, 1e8] as const,
     evictions: [],
     requestDeep: vi.fn(async (_t: string, _r: string, boardId: string): Promise<DeepResult> =>
-      boardId === 'gameNone' ? 'unknown board' : boardId === 'gameOffP' ? 'pass 3 off' : 'ok',
+      boardId === 'gameNone' ? 'unknown board' : boardId === 'gameLive' ? 'live board' : 'ok',
     ),
     cancelDeep: vi.fn(async (boardId: string) => boardId === 'gameDeep'),
     deep: [] as DeepProgress[],
-    deepHeld: null as DeepHeld | null,
+    deepLanes: { main: null, multi: null } as DeepLanes,
   };
   const status: FollowStatus = { next: null, swapAt: null, polledAt: 5, error: null };
   const other: FollowStatus = { ...status, polledAt: 9 };
@@ -315,21 +315,24 @@ describe('admin routes', () => {
     expect([res.status, res.body]).toEqual([200, {}]);
   });
 
-  it('POST /deep: 204 through the Scheduler; 400 for bad ids, 404 for an unknown Board, 409 with Pass 3 off', async () => {
+  it('POST /deep: 204 through the Scheduler (restart unless resume); 400 for bad input, 404 unknown, 409 live', async () => {
     const { agent, scheduler } = setup();
     await login(agent);
     const ids = { tourId: 'tourAAAA', roundId: 'roundAAA', boardId: 'gameDeep' };
     expect((await agent.post('/api/admin/deep').send(ids)).status).toBe(204);
-    expect(scheduler.requestDeep).toHaveBeenCalledWith('tourAAAA', 'roundAAA', 'gameDeep');
-    for (const bad of [{}, { ...ids, tourId: '../state' }, { ...ids, roundId: 7 }, { ...ids, boardId: 'short' }]) {
+    expect(scheduler.requestDeep).toHaveBeenCalledWith('tourAAAA', 'roundAAA', 'gameDeep', 'restart');
+    expect((await agent.post('/api/admin/deep').send({ ...ids, mode: 'resume' })).status).toBe(204);
+    expect(scheduler.requestDeep).toHaveBeenLastCalledWith('tourAAAA', 'roundAAA', 'gameDeep', 'resume');
+    const bads = [{}, { ...ids, tourId: '../state' }, { ...ids, roundId: 7 }, { ...ids, boardId: 'short' }];
+    for (const bad of [...bads, { ...ids, mode: 'pause' }]) {
       const res = await agent.post('/api/admin/deep').send(bad);
       expect([res.status, typeof res.body.error]).toEqual([400, 'string']);
     }
-    expect(scheduler.requestDeep).toHaveBeenCalledTimes(1);
+    expect(scheduler.requestDeep).toHaveBeenCalledTimes(2);
     const unknown = await agent.post('/api/admin/deep').send({ ...ids, boardId: 'gameNone' });
     expect([unknown.status, unknown.body]).toEqual([404, { error: 'unknown board' }]);
-    const off = await agent.post('/api/admin/deep').send({ ...ids, boardId: 'gameOffP' });
-    expect([off.status, off.body]).toEqual([409, { error: 'pass 3 off' }]);
+    const live = await agent.post('/api/admin/deep').send({ ...ids, boardId: 'gameLive' });
+    expect([live.status, live.body]).toEqual([409, { error: 'live board' }]);
   });
 
   it('DELETE /deep/:boardId: 204, 404 with no request, 400 for a bad id', async () => {
@@ -342,13 +345,14 @@ describe('admin routes', () => {
     expect(scheduler.cancelDeep).toHaveBeenCalledTimes(2);
   });
 
-  it('reports the deep requests and why they wait in the status', async () => {
+  it('reports the deep requests, the plies its lanes search and the deep pair in the status', async () => {
     const { agent, scheduler } = setup();
     await login(agent);
     scheduler.deep = [{ tourId: 'tourAAAA', roundId: 'roundAAA', boardId: 'gameDeep', board: 3, left: 4, total: 9 }];
-    scheduler.deepHeld = { reason: 'live', tourId: 'tourBBBB', name: 'B' };
+    scheduler.deepLanes = { main: 4, multi: 6 };
     const body = (await agent.get('/api/admin/status')).body;
-    expect([body.deep, body.deepHeld]).toEqual([scheduler.deep, scheduler.deepHeld]);
+    expect([body.deep, body.deepLanes]).toEqual([scheduler.deep, scheduler.deepLanes]);
+    expect(body.deepCopies).toEqual({ main: { state: 'up', restarts: 4 }, multi: { state: 'up', restarts: 3 } });
   });
 
   it('reports the Scheduler timing in the status', async () => {
@@ -365,6 +369,7 @@ describe('admin routes', () => {
       engine: defaultEngine,
       engineRunning: false,
       copies: { main: { state: 'up', restarts: 2 }, multi: { state: 'up', restarts: 1 } },
+      deepCopies: { main: { state: 'up', restarts: 4 }, multi: { state: 'up', restarts: 3 } },
       timing: [],
       passes: DEFAULT_PASSES,
       passNodes: [1e6, 1e7, 1e8],
@@ -376,7 +381,7 @@ describe('admin routes', () => {
       primary: null,
       events: [],
       deep: [],
-      deepHeld: null,
+      deepLanes: { main: null, multi: null },
     };
     expect((await agent.get('/api/admin/status')).body).toEqual(idle);
     const t = state.addEvent({ tourId: 't', name: 'Event', link: 'ok' }, 2);
