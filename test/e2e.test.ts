@@ -197,7 +197,7 @@ describe('live analysis over SSE', () => {
 
       await admin('PUT', '/passes', { on: null }); // Passes unset: the Queue idles
       await track();
-      await vi.waitFor(() => expect(c.events.at(-1)?.type).toBe('queue'), WAIT);
+      await vi.waitFor(() => expect(c.events.map((e) => e.type)).toContain('queue'), WAIT);
       const snap = await freshSnapshot();
       expect(snap.event).toEqual({ tourId: 't', name: 'Event', link: 'x' });
       expect(snap.round?.boards.filter((b) => b.tracked).map((b) => b.id)).toEqual(['gH77VTmz', 'at7GqSzo']); // in Lichess order
@@ -259,9 +259,8 @@ describe('live analysis over SSE', () => {
         () => expect(tracked().some((b) => b.plies.some((p) => p.eval?.kind === 'complete'))).toBe(true),
         WAIT,
       );
-      const engine = srv.scheduler.engine!;
       await srv.shutdown();
-      expect(engine.exited).toBe(true);
+      expect([srv.scheduler.engine, srv.scheduler.copyState('main')]).toEqual([null, null]);
       const saved = await dataStore(join(dir, 'state.json')).loadRound('t', ROUND);
       expect(saved?.boards.find((b) => b.id === 'at7GqSzo')!.plies.length).toBeGreaterThan(1);
       const before = saved!.boards.flatMap((b) =>
@@ -271,7 +270,7 @@ describe('live analysis over SSE', () => {
 
       fetchEvent.mockClear();
       srv = await boot();
-      expect([srv.state.primaryState?.round?.roundId, srv.scheduler.engine?.exited]).toEqual([ROUND, false]);
+      expect([srv.state.primaryState?.round?.roundId, srv.scheduler.copyState('main')]).toEqual([ROUND, 'up']);
       expect(fetchEvent).toHaveBeenCalledTimes(1); // boot resumes following: one poll, no swap
       expect(srv.site.status('t')!.error).toBeNull();
       const kept = srv.state.primaryState!.round!.boards.flatMap((b) =>

@@ -450,3 +450,78 @@ describe('Queue', () => {
     expect(q.next()).toMatchObject({ boardId: 'b', pass: 0 });
   });
 });
+
+describe('Queue started (paused) Jobs', () => {
+  it('serves a started Job first within its Pass and tier, never before a lower Pass or tier', () => {
+    const q = new Queue();
+    q.setLatest(T, 'a', 1, 2, 0);
+    q.addBackfill(T, 'a', [0, 1], 5);
+    q.setLatest(T, 'b', 2, 3, 1);
+    const b1 = { tourId: T, boardId: 'b', board: 2, ply: 1, tier: 'backfill' as const, pass: 1, since: 0 };
+    q.requeue(b1, 0);
+    q.requeue({ ...b1, ply: 0, started: true }, 0);
+    q.markStarted('a', 0, true); // a backfill Pass 0 Job, older than ply 1
+    expect([q.next(), q.next(), q.next(), q.next(), q.next(), q.next()].map((j) => `${j?.boardId}${j?.ply}`)).toEqual([
+      'a2', // current tier first
+      'b3',
+      'a0', // started: before the newer a1
+      'a1',
+      'b0', // Pass 1: started first
+      'b1',
+    ]);
+  });
+
+  it('get, take and markStarted act on one queued Job', () => {
+    const q = new Queue();
+    q.setLatest(T, 'a', 1, 2, 0);
+    expect(q.get('a', 2)).toMatchObject({ ply: 2, tier: 'current' });
+    expect(q.get('a', 1)).toBeNull();
+    q.markStarted('a', 2, true);
+    expect(q.get('a', 2)?.started).toBe(true);
+    q.markStarted('a', 1, true); // not queued: nothing
+    expect(q.get('a', 1)).toBeNull();
+    expect(q.take('a', 2)).toMatchObject({ ply: 2, started: true });
+    expect([q.take('a', 2), q.next()]).toEqual([null, null]);
+  });
+
+  // The ADR's measured live load: a new position about every 18 s across 8 Boards (random arrivals, a fixed seed);
+  // Passes of ~1.2 s and ~8 s of search (~50% use). Paused Jobs stay few, and most of the time there are none.
+  it('keeps few Jobs paused under live load: 8 Boards, a move every 18 s on average, 1.2 s and 8 s Passes', () => {
+    let x = 1;
+    const rnd = () => (x = (x * 1103515245 + 12345) % 2 ** 31) / 2 ** 31;
+    const q = new Queue();
+    const cost = [1.2, 8];
+    const left = new Map<string, number>(); // work left of each paused Job
+    const plies = Array<number>(8).fill(0);
+    let running: { job: Job; left: number } | null = null;
+    let [most, none, nextAt] = [0, 0, 0];
+    const steps = 3 * 36_000; // 3 hours in 0.1 s steps
+    for (let step = 0; step < steps; step++) {
+      const now = step / 10;
+      for (; now >= nextAt; nextAt += -Math.log(1 - rnd()) * 18) {
+        const b = Math.floor(rnd() * 8);
+        q.setLatest(T, `b${b}`, b, ++plies[b], now);
+      }
+      if (running && (running.left -= 0.1) <= 1e-9) {
+        const { job } = running;
+        running = null;
+        if (job.pass === 0) q.requeue({ ...job, pass: 1, started: false }, now);
+      }
+      if (running && q.preempt(running.job)) {
+        left.set(`${running.job.boardId}:${running.job.ply}`, running.left);
+        q.requeue({ ...running.job, started: true }, now);
+        running = null;
+      }
+      const job = running ? null : q.next();
+      if (job) {
+        const k = `${job.boardId}:${job.ply}`;
+        running = { job, left: left.get(k) ?? cost[job.pass] };
+        left.delete(k);
+      }
+      most = Math.max(most, left.size);
+      if (!left.size) none++;
+    }
+    expect(most).toBeLessThanOrEqual(4);
+    expect(none / steps).toBeGreaterThan(0.85);
+  });
+});

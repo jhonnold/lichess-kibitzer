@@ -52,3 +52,17 @@ export function toEval(
     multi: others.length ? { depth: others[0].depth, lines: others } : null,
   };
 }
+
+/** A Provisional eval from a search's lines so far (main copy's `lines`, multi copy's `others`), for a paused search.
+ *  null when there is no main line yet. */
+export function evalOfLines(lines: T.PvLine[], others: T.PvLine[] = []): T.Eval | null {
+  if (!lines.length) return null;
+  return {
+    score: lines[0].score,
+    depth: lines[0].depth,
+    kind: 'provisional',
+    bestmove: lines[0].move || null,
+    lines,
+    multi: others.length ? { depth: others[0].depth, lines: others } : null,
+  };
+}

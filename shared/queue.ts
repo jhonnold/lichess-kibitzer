@@ -1,8 +1,9 @@
 export type Tier = 'current' | 'backfill';
 
 /** One search of one position of a Tracked board. since: current tier = waiting since; backfill = entered backfill.
- *  pass: which Pass (node budget) it is for (shared/passes.ts); one Job per position at a time. Deep analysis is not a
- *  Job: it has its own queue and engines (src/deep.ts). */
+ *  pass: which Pass (node budget) it is for (shared/passes.ts); one Job per position at a time. started: its search is
+ *  paused (its engine processes are held by the Scheduler), so it goes first within its Pass and tier. Deep analysis is
+ *  not a Job: it has its own queue and engines (src/deep.ts). */
 export interface Job {
   tourId: string; // the owning Event (Lichess tour id); Board ids are globally unique, so Queue keys stay boardId:ply
   boardId: string;
@@ -11,6 +12,7 @@ export interface Job {
   tier: Tier;
   pass: number;
   since: number;
+  started?: boolean;
 }
 
 /** A Job that crashed the engine MAX_CRASHES times. at = when it went dead. */
@@ -24,29 +26,31 @@ export interface DeadJob {
 
 export const MAX_CRASHES = 3;
 
-/** Why a running Job is stopped early. stale: its Board moved on; backfill: a live position waits; upgrade: a deepening
- *  Job (Pass ≥ 1) gives way to a lower Pass, or its Pass is no longer allowed (an Event went live). A running live Job
- *  is never evicted for another live position: Pass 0 is short (1M nodes). */
+/** Why a running Job is paused (or, when its Pass is turned off, stopped). stale: its Board moved on; backfill: a live
+ *  position waits; upgrade: a deepening Job (Pass ≥ 1) gives way to a lower Pass, or its Pass is no longer allowed. A
+ *  running live Job is never paused for another live position: Pass 0 is short (1M nodes). */
 export type Eviction = 'stale' | 'backfill' | 'upgrade';
 
-/** A Job that was evicted, for the Admin status page. depth = the eval it kept (null: none). */
+/** A Job that was paused or stopped early, for the Admin status page. depth = the ply's eval after it (null: none). */
 export interface EvictedJob {
   tourId: string;
   boardId: string;
   board: number;
   ply: number;
   reason: Eviction;
+  action: 'paused' | 'dropped';
   depth: number | null;
   at: number;
 }
 
 const key = (boardId: string, ply: number) => `${boardId}:${ply}`;
 
-/** Lower Pass first. Then current tier: longest-waiting first, then lower board. Backfill: most recently queued first,
- *  then higher ply. */
+/** Lower Pass first, then current tier, then a started (paused) Job. Then current tier: longest-waiting first, then lower
+ *  board. Backfill: most recently queued first, then higher ply. */
 function compare(a: Job, b: Job): number {
   if (a.pass !== b.pass) return a.pass - b.pass;
   if (a.tier !== b.tier) return a.tier === 'current' ? -1 : 1;
+  if (!!a.started !== !!b.started) return a.started ? -1 : 1;
   if (a.tier === 'current') return a.since - b.since || a.board - b.board;
   return b.since - a.since || b.ply - a.ply || a.board - b.board;
 }
@@ -111,6 +115,25 @@ export class Queue {
     if (!job) return null;
     this.jobs.delete(key(job.boardId, job.ply));
     return job;
+  }
+
+  /** A copy of the queued Job of (boardId, ply); null when none. */
+  get(boardId: string, ply: number): Job | null {
+    const j = this.jobs.get(key(boardId, ply));
+    return j ? { ...j } : null;
+  }
+
+  /** Remove and return the queued Job of (boardId, ply) (a paused Job whose search ended); null when none. */
+  take(boardId: string, ply: number): Job | null {
+    const j = this.get(boardId, ply);
+    this.jobs.delete(key(boardId, ply));
+    return j;
+  }
+
+  /** Mark the queued Job of (boardId, ply) started (paused) or not (its processes are gone: it starts from scratch). */
+  markStarted(boardId: string, ply: number, started: boolean): void {
+    const j = this.jobs.get(key(boardId, ply));
+    if (j) this.jobs.set(key(boardId, ply), { ...j, started });
   }
 
   /** Whether to stop the running Job now, and why; null = let it run. Jobs above maxPass may not run. */
