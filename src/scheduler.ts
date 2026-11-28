@@ -1,7 +1,7 @@
 import { Chess } from 'chess.js';
 import { copyOptions } from '../shared/engine-config.js';
-import { DEEP_PASS, maxPass, nextPass } from '../shared/passes.js';
-import { MAX_CRASHES, MIN_LIVE_SLICE_MS, Queue, type EvictedJob, type Eviction, type Job } from '../shared/queue.js';
+import { DEEP_PASS, maxPass, nextPass, nodesOf, PASS_HASH_MB, PASS_NODES, type PassNodes } from '../shared/passes.js';
+import { MAX_CRASHES, Queue, type EvictedJob, type Eviction, type Job } from '../shared/queue.js';
 import { passTimings, type JobSample, type JobTiming } from '../shared/timing.js';
 import type * as T from '../shared/types.js';
 import { boardState } from '../shared/viewer.js';
@@ -63,7 +63,7 @@ export interface SchedulerOpts {
   source?: SourceFactory; // default lichessSource
   now?: () => number; // default Date.now
   after?: (ms: number, fn: () => void) => () => void; // restart backoff; default setTimeout(unref) → cancel; tests inject
-  afterSlice?: (ms: number, fn: () => void) => () => void; // live slice timer; same default as `after`
+  passNodes?: PassNodes; // node budget of each Pass; default PASS_NODES (tests and the demo: small ones)
   fetchOpening?: OpeningFetch; // masters explorer for untagged Boards; undefined = no fallback (tests, demo)
 }
 
@@ -71,21 +71,20 @@ export interface SchedulerOpts {
 interface Half {
   lines: T.PvLine[];
   nps: number | null;
+  nodes: number | null;
 }
 
-/** The Job being searched, by both copies (multi null: it was down when the Job started). stop = why it was told to
- *  stop (null = it ran its full time); evicted = why, for 'preempt'. sliceMs = how long before another live position
- *  may evict it (Infinity: never). */
+/** The Job being searched, by both copies (multi null: it was down when the Job started), each on its own node budget.
+ *  stop = why it was told to stop (null = it ran its full budget); evicted = why, for 'preempt'. */
 interface Run {
   job: Job;
   epoch: number;
   fen: string;
-  ms: number; // the Job's search time
+  budget: number; // the Job's node budget, on each copy
   engine: string; // the main copy's name
   main: Half;
   multi: Half | null;
   startedAt: number;
-  sliceMs: number;
   stop: null | 'preempt' | 'restart' | 'drop';
   evicted: Eviction | null;
 }
@@ -135,7 +134,8 @@ const noLegalMoves = (b: Readonly<T.Board>): boolean => {
 
 /**
  * Drives the Current Round: every Board's moves are recorded from the source; Tracked boards get Jobs from the Queue,
- * run one at a time as `go movetime` searches on both copies at once. Each position is searched once per Pass
+ * run one at a time as `go nodes` searches (SoftNodes, a fresh `ucinewgame` and the Pass's Hash) on both copies at once,
+ * each copy on its own budget. Each position is searched once per Pass
  * (shared/passes.ts): Pass 0 first, Pass 1 in the free time; the deep Pass is never queued automatically. The main copy decides the Job's outcome; the
  * multi copy only adds Lines, and the Queue runs without it while it is down. The deep Pass runs on an Admin's request
  * (requestDeep), on any Board of any Round, archived ones via ArchiveRounds, while nothing else may run. Public methods
@@ -183,6 +183,16 @@ export class Scheduler {
     return this.copies[role].restarts;
   }
 
+  /** Node budget of each Pass (index = Pass). */
+  get passNodes(): PassNodes {
+    return this.opts.passNodes ?? PASS_NODES;
+  }
+
+  /** nextPass at the current Passes and budgets. */
+  private nextPass(e: T.Eval | null | undefined, ply: number): number | null {
+    return nextPass(e, ply, this.site.settings.passes, this.passNodes);
+  }
+
   /** Job time and depth over the last TIMING_WINDOW Jobs of each Pass (index = Pass). */
   get timing(): JobTiming[] {
     return passTimings(this.samples);
@@ -218,7 +228,7 @@ export class Scheduler {
   /** Why the deep requests wait; null when there are none or they may run (as maxPass and Queue.next decide). */
   get deepHeld(): DeepHeld | null {
     if (!this.site.deep.length) return null;
-    if (this.site.settings.passesMs?.[DEEP_PASS] == null) return { reason: 'pass 3 off' };
+    if (!this.site.settings.passes?.[DEEP_PASS]) return { reason: 'pass 3 off' };
     const live = this.liveEvent;
     if (live) return { reason: 'live', tourId: live.event.tourId, name: live.event.name };
     const waiting = this.queue
@@ -278,12 +288,12 @@ export class Scheduler {
 
   /** Applies from the next Job: waiting Jobs move to each position's next Pass, positions with a new Pass to reach are
    *  queued. null = the Queue idles. */
-  setPasses(passesMs: T.PassesMs | null): Promise<void> {
+  setPasses(passes: T.PassesOn | null): Promise<void> {
     return this.serial(async () => {
-      this.site.setPasses(passesMs);
+      this.site.setPasses(passes);
       this.queue.repass((j) => {
         const b = this.site.event(j.tourId)?.board(j.boardId);
-        return b ? nextPass(b.plies[j.ply]?.eval, j.ply, passesMs) : null;
+        return b ? this.nextPass(b.plies[j.ply]?.eval, j.ply) : null;
       });
       for (const rs of this.site.events) this.enqueueTracked(rs);
       this.wake();
@@ -363,7 +373,7 @@ export class Scheduler {
    *  restarts it. Later, a deep Pass turned off holds its Jobs (maxPass). */
   requestDeep(tourId: string, roundId: string, boardId: string): Promise<DeepResult> {
     return this.serialValue(async () => {
-      if (this.site.settings.passesMs?.[DEEP_PASS] == null) return 'pass 3 off';
+      if (!this.site.settings.passes?.[DEEP_PASS]) return 'pass 3 off';
       const b = await this.deepBoard(tourId, roundId, boardId);
       if (!b) return 'unknown board';
       const latest = b.plies.length - 1;
@@ -523,8 +533,7 @@ export class Scheduler {
   private enqueue(rs: RoundState, b: Readonly<T.Board>): void {
     const tourId = rs.event.tourId;
     const latest = b.plies.length - 1;
-    const passes = this.site.settings.passesMs;
-    const passOf = (i: number) => nextPass(b.plies[i].eval, i, passes);
+    const passOf = (i: number) => this.nextPass(b.plies[i].eval, i);
     const pass = noLegalMoves(b) ? null : passOf(latest);
     const running = this.run?.job; // already out of the Queue
     const runs = (i: number) => !running?.deep && running?.boardId === b.id && running.ply === i; // a deep Job: other map
@@ -545,7 +554,7 @@ export class Scheduler {
    *  never one that is off (a running Job of a Pass just turned off is evicted). */
   private get maxPass(): number {
     const live = !!this.liveEvent;
-    const on = this.site.settings.passesMs?.findLastIndex((ms) => ms !== null) ?? 0;
+    const on = this.site.settings.passes?.findLastIndex((b) => b) ?? 0;
     return Math.min(maxPass(live), on);
   }
 
@@ -560,7 +569,7 @@ export class Scheduler {
     const run = this.run;
     if (!run) return this.kick();
     if (run.stop || !this.copies.main.engine) return;
-    const why = this.queue.preempt(run.job, this.now - run.startedAt, run.sliceMs, this.maxPass);
+    const why = this.queue.preempt(run.job, this.maxPass);
     if (!why) return;
     run.stop = 'preempt';
     run.evicted = why;
@@ -577,7 +586,7 @@ export class Scheduler {
   }
 
   private kick(): void {
-    if (this.busy || this.halting || !this.copies.main.engine || this.site.settings.passesMs === null) return;
+    if (this.busy || this.halting || !this.copies.main.engine || this.site.settings.passes === null) return;
     this.busy = true;
     this.loop = this.work();
   }
@@ -586,15 +595,13 @@ export class Scheduler {
     try {
       for (;;) {
         const engine = this.copies.main.engine;
-        const passes = this.site.settings.passesMs;
-        if (this.halting || !engine || passes === null) return;
+        if (this.halting || !engine || this.site.settings.passes === null) return;
         const job = this.queue.next(this.maxPass);
         if (!job) return;
-        // A deep Job reads its search time itself, after its Round file.
         if (job.deep) {
           await this.runDeep(engine, job);
           this.publishQueue(); // its request's progress (left), also when it ended: no next Job publishes it
-        } else await this.runJob(engine, this.copies.multi.engine, job, passes[job.pass] ?? passes[0]);
+        } else await this.runJob(engine, this.copies.multi.engine, job);
         this.site.setSearch(null, null);
       }
     } catch (err) {
@@ -605,13 +612,14 @@ export class Scheduler {
     }
   }
 
-  /** Search the Job's position (`moves`) on both copies, as the Run in this.run until it ends. r null: the main copy's
-   *  search rejected (the engine died). ended/evicted: as decided when the main copy ended. */
+  /** Search the Job's position (`moves`) on both copies, each on the Job's Pass budget, as the Run in this.run until
+   *  both end. r null: the main copy's search rejected (the engine died). ended/evicted: as decided when the main copy
+   *  ended (an eviction while only the multi copy searches cuts its Lines short, nothing else), unless a halt (drop,
+   *  restart) came while the multi copy finished. */
   private async search(
     engine: Engine,
     multi: Engine | null,
     job: Job,
-    ms: number,
     moves: string[],
     epoch: number,
   ): Promise<{
@@ -623,50 +631,45 @@ export class Scheduler {
   }> {
     const chess = new Chess();
     for (const m of moves) play(chess, m);
-    const slice = Math.min(MIN_LIVE_SLICE_MS, ms);
+    const budget = this.passNodes[job.pass]!;
     const run: Run = {
       job,
       epoch,
       fen: chess.fen(),
-      ms,
+      budget,
       engine: engine.name,
-      main: { lines: [], nps: null },
-      multi: multi && { lines: [], nps: null },
+      main: { lines: [], nps: null, nodes: null },
+      multi: multi && { lines: [], nps: null, nodes: null },
       startedAt: this.now,
-      sliceMs: job.pass === 0 && job.tier === 'current' && slice < ms ? slice : Infinity,
       stop: null,
       evicted: null,
     };
     this.run = run;
-    // At the end of the slice, a live position that waits evicts this Job: wake() looks again then.
-    const cancelSlice =
-      run.sliceMs === Infinity ? () => {} : (this.opts.afterSlice ?? timeout)(run.sliceMs, () => this.wake());
     this.publishQueue(); // after `run` is set: a Job is never in neither place
     this.publishSearch(run);
+    const limit = { nodes: budget };
+    const opts = { hashMb: PASS_HASH_MB[job.pass], newGame: true };
     // The multi copy's failure is not the Job's: its exit handler restarts it, and the Job keeps the main copy's eval.
-    const other = multi?.search(moves, { movetime: ms }).catch(() => null) ?? Promise.resolve(null);
-    // Both copies end together: when the main one is done (full time, early mate, stop, crash), so is the multi one.
-    const settled = () => (void multi?.stop().catch(() => {}), other);
+    const other = multi?.search(moves, limit, opts).catch(() => null) ?? Promise.resolve(null);
     let r: SearchResult;
     try {
-      r = await engine.search(moves, { movetime: ms });
+      r = await engine.search(moves, limit, opts);
     } catch {
       const ended = run.stop; // decided when the main copy ended: not by a stop sent while waiting for the multi copy
-      await settled();
-      cancelSlice();
+      await (void multi?.stop().catch(() => {}), other); // the Job is over: so is the multi copy's search
       this.run = null;
       return { run, r: null, mr: null, ended, evicted: run.evicted };
     }
-    const { stop: ended, evicted } = run; // as for a crash: the Job's outcome is the main copy's
-    const mr = await settled();
-    cancelSlice();
+    const { stop, evicted } = run; // as for a crash: the Job's outcome is the main copy's
+    const mr = await other; // on its own budget
+    const ended = run.stop === 'drop' || run.stop === 'restart' ? run.stop : stop;
     this.run = null;
     this.copies.main.backoff = RESTART_MIN_MS;
     if (mr) this.copies.multi.backoff = RESTART_MIN_MS;
-    return { run, r, mr, ended, evicted };
+    return { run, r, mr, ended, evicted: ended === stop ? evicted : null };
   }
 
-  private async runJob(engine: Engine, multi: Engine | null, job: Job, ms: number): Promise<void> {
+  private async runJob(engine: Engine, multi: Engine | null, job: Job): Promise<void> {
     const { boardId, ply } = job;
     const rs = this.site.event(job.tourId);
     const labels = { tier: job.tier, pass: String(job.pass) };
@@ -675,7 +678,7 @@ export class Scheduler {
       .board(boardId)!
       .plies.slice(1, ply + 1)
       .map((p) => p.move!.uci);
-    const { run, r, mr, ended, evicted } = await this.search(engine, multi, job, ms, moves, rs.epoch(boardId));
+    const { run, r, mr, ended, evicted } = await this.search(engine, multi, job, moves, rs.epoch(boardId));
     // The Event may have been removed meanwhile: then nothing of this Job is recorded or requeued.
     const stop = this.site.event(job.tourId) === rs ? ended : 'drop';
     if (!r) {
@@ -706,32 +709,37 @@ export class Scheduler {
       const prev = rs.board(boardId)?.plies[ply]?.eval;
       // An interrupted deepening Job (Pass ≥ 1) is kept, as Complete, only if it got deeper than the eval it replaces.
       const kept = !!e && !!stop && job.pass > 0 && (!prev || e.depth > prev.depth);
-      const reached = prev?.kind === 'complete' ? (prev.ms ?? 0) : 0; // a kept one never lowers the Pass reached
-      const record: (T.Eval & { ms: number }) | null =
+      const reached = prev?.kind === 'complete' ? nodesOf(prev) : 0; // a kept one never lowers the Pass reached
+      // A Complete search reached its Pass (its budget), even if it ended early (mate, a terminal position): else it
+      // would be queued again for the same Pass. A stopped one did not, even if it searched past its budget.
+      const searched = Math.min(r.info?.nodes ?? 0, run.budget - 1);
+      const record: (T.Eval & { nodes: number }) | null =
         e && (!stop || job.pass === 0 || kept)
-          ? { ...e, kind: kept ? 'complete' : kind, ms: kept ? Math.max(elapsed, reached) : stop ? elapsed : run.ms }
+          ? {
+              ...e,
+              kind: kept ? 'complete' : kind,
+              nodes: kept ? Math.max(searched, reached) : stop ? searched : run.budget,
+            }
           : null;
       jobs.inc({ ...labels, outcome: record ? 'recorded' : e ? 'discarded' : 'empty' });
       if (record) {
         recorded = true;
         this.recordJob(job, elapsed, kind, record, run);
         // A short eviction (stale) must not replace a deeper Provisional eval of the same ply; a Complete eval never
-        // replaces one that searched longer, unless it is a kept deepening search.
+        // replaces one that searched further, unless it is a kept deepening search.
         const replaces =
           !prev ||
           (record.kind === 'complete'
-            ? kept || prev.kind !== 'complete' || (prev.ms ?? 0) <= record.ms
+            ? kept || prev.kind !== 'complete' || nodesOf(prev) <= record.nodes
             : prev.depth <= record.depth);
         if (replaces) rs.setEval(boardId, ply, record, run.epoch);
       }
       if (evicted) this.noteEviction(job, evicted, rs.board(boardId)?.plies[ply]?.eval?.depth ?? null); // what it kept
     }
-    // Evicted for another live position: a full search later, from the top of backfill.
-    if (stop === 'preempt' && evicted === 'live') this.queue.evict(job, this.now);
     // Stopped, a correction bumped the epoch (eval refused), or done at this Pass: queue the ply's next Pass, if any and
     // if the ply still exists (an empty search is not searched again).
-    else if (stop || run.epoch !== rs.epoch(boardId) || recorded) {
-      const pass = nextPass(rs.board(boardId)?.plies[ply]?.eval, ply, this.site.settings.passesMs);
+    if (stop || run.epoch !== rs.epoch(boardId) || recorded) {
+      const pass = this.nextPass(rs.board(boardId)?.plies[ply]?.eval, ply);
       if (pass !== null) this.queue.requeue({ ...job, pass }, this.now);
     }
   }
@@ -760,7 +768,7 @@ export class Scheduler {
     if (this.halting || this.copies.main.engine !== engine) return void this.requeueDeep(job);
     if (!this.wants(job)) return void jobs.inc({ ...labels, outcome: 'dropped' }); // cancelled while its Round was read
     // A wake() while the Round was read found no Run to preempt: a regular Job waits now, or the deep Pass is gated.
-    if (this.queue.preempt(job, 0, Infinity, this.maxPass)) return void this.requeueDeep(job);
+    if (this.queue.preempt(job, this.maxPass)) return void this.requeueDeep(job);
     if (read === 'failed') {
       // An unreadable Round file counts as a crash of the ply: after MAX_CRASHES the request ends (no hot loop).
       if (this.queue.crashedDeep(job)) return;
@@ -777,10 +785,9 @@ export class Scheduler {
       jobs.inc({ ...labels, outcome: 'dropped' });
       return this.idleWhenDone();
     }
-    const ms = this.site.settings.passesMs![DEEP_PASS]!; // not gated (preempt above): the deep Pass is on
     const moves = b.plies.slice(1, ply + 1).map((p) => p.move!.uci);
     const multi = this.copies.multi.engine;
-    const { run, r, mr, ended, evicted } = await this.search(engine, multi, job, ms, moves, target.epoch(boardId));
+    const { run, r, mr, ended, evicted } = await this.search(engine, multi, job, moves, target.epoch(boardId));
     if (!r) {
       // The engine died. A Job we stopped (halt, restart) is not its crash; nor is one no longer wanted.
       if (ended === 'drop' || ended === 'restart' || !this.wants(job))
@@ -807,7 +814,7 @@ export class Scheduler {
       this.site.deepDone(boardId, ply); // an empty search is not searched again
       return this.idleWhenDone();
     }
-    const record = { ...e, ms: run.ms };
+    const record = { ...e, nodes: run.budget };
     const now = this.deepTarget(job);
     if (!now?.setEval(boardId, ply, record, run.epoch)) {
       jobs.inc({ ...labels, outcome: 'discarded' });
@@ -895,7 +902,7 @@ export class Scheduler {
   }
 
   /** Duration and the Admin timing samples are the Job's (main copy's depth); depth and nps also per copy. kind: whether
-   *  the Job ran its full time (a kept interrupted deepening search counts as provisional here). */
+   *  the Job ran its full budget (a kept interrupted deepening search counts as provisional here). */
   private recordJob(job: Job, ms: number, kind: T.EvalKind, e: T.Eval, run: Run): void {
     const labels = { tier: job.tier, pass: String(job.pass), kind };
     jobDuration.observe(labels, ms / 1000);
@@ -922,6 +929,7 @@ export class Scheduler {
     if (!line) return;
     half.lines[info.multipv - 1] = line;
     half.nps = info.nps ?? half.nps;
+    if (info.multipv === 1) half.nodes = info.nodes ?? half.nodes;
     this.publishSearch(run);
   }
 
@@ -941,7 +949,8 @@ export class Scheduler {
         startedAt: run.startedAt,
         tier,
         pass,
-        ms: run.ms,
+        nodes: run.main.nodes,
+        budget: run.budget,
       },
       run.job.tourId,
     );

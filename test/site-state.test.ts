@@ -2,12 +2,11 @@ import { describe, expect, it } from 'vitest';
 import { SiteState } from '../src/site-state.js';
 import type { RoundInfo } from '../src/lichess/api.js';
 import type { DataStore } from '../src/store.js';
-import { DEFAULT_PASSES_MS } from '../shared/types.js';
+import { DEFAULT_PASSES } from '../shared/types.js';
 import type * as T from '../shared/types.js';
 import { engineConfig } from '../shared/engine-config.js';
 
 /** A single Pass of `ms` (null: unset, the Queue idles). */
-const one = (ms: number | null): T.PassesMs | null => (ms === null ? null : [ms, null, null]);
 
 const ev = (n: number): T.RegisteredEvent => ({
   tourId: `T${n}`,
@@ -41,9 +40,9 @@ const search: T.SearchInfo = {
 const queue: T.QueueView = { current: [], backfill: 3, deferred: [], deep: [] };
 
 const persisted = (primary: string | null, ...ns: number[]): T.PersistedState => ({
-  version: 5,
+  version: 6,
   deep: [],
-  settings: { engine: null, passesMs: [5000, null, null] },
+  settings: { engine: null, passes: [true, false, false] },
   primary,
   events: ns.map((n) => ({
     event: ev(n),
@@ -105,22 +104,22 @@ describe('SiteState', () => {
   });
 
   it('defaults the Passes on a fresh state only; a persisted null stays unset', () => {
-    expect(setup().site.settings).toEqual({ engine: null, passesMs: DEFAULT_PASSES_MS });
-    const state = { ...persisted(null), settings: { engine: null, passesMs: null } };
-    expect(setup(state).site.settings.passesMs).toBeNull();
+    expect(setup().site.settings).toEqual({ engine: null, passes: DEFAULT_PASSES });
+    const state = { ...persisted(null), settings: { engine: null, passes: null } };
+    expect(setup(state).site.settings.passes).toBeNull();
   });
 
   it('persists Idle as no Events; addEvent makes the first Event Primary and saves it', async () => {
     const { site, states, primaries } = setup();
     expect(site.primary).toBeNull();
     expect(site.primaryState).toBeNull();
-    site.setPasses(one(9000));
+    site.setPasses([true, true, false]);
     site.setEngine(engineConfig('p'));
     await site.saved();
     expect(states.at(-1)).toEqual({
-      version: 5,
+      version: 6,
       deep: [],
-      settings: { engine: engineConfig('p'), passesMs: [9000, null, null] },
+      settings: { engine: engineConfig('p'), passes: [true, true, false] },
       primary: null,
       events: [],
     });
@@ -177,12 +176,12 @@ describe('SiteState', () => {
     const b = site.addEvent(ev(2), 6);
     a.setTopN(7);
     b.startRound(info('T2'), null);
-    site.setPasses(one(1234));
+    site.setPasses([true, false, true]);
     await site.saved();
     expect(states.at(-1)).toEqual({
-      version: 5,
+      version: 6,
       deep: [],
-      settings: { engine: null, passesMs: [1234, null, null] },
+      settings: { engine: null, passes: [true, false, true] },
       primary: 'T1',
       events: [
         { event: ev(1), topN: 7, current: null, dead: [] },

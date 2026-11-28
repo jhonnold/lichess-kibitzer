@@ -148,7 +148,7 @@ export const engineRestarts = new Counter({
   },
 });
 
-/** `tier` and `pass` are the Job's, `kind` whether it ran its full time (`complete`) or was stopped (`provisional`). */
+/** `tier` and `pass` are the Job's, `kind` whether it ran its full budget (`complete`) or was stopped (`provisional`). */
 export const jobDuration = new Histogram({
   name: 'kibitzer_job_duration_seconds',
   help: 'Wall time of Jobs that recorded an Eval',

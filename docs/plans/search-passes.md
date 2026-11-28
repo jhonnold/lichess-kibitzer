@@ -72,6 +72,17 @@ Naming: in code, `pass` is 0-based; the UI shows Pass 1-3. `Tier` (`current` | `
 
 ## As built
 
+- Node budgets replaced the Pass times (search-budgets ADR 0001): `go nodes` 1M / 10M / 100M with SoftNodes on, on
+  both copies, each after `ucinewgame` and on its Pass's Hash (8 / 64 / 512 MB); Threads 1. The budgets are code
+  constants, and the Admin only turns Pass 2 and 3 on or off (`PUT /passes { on }`), or unsets them.
+  - `Eval.nodes` replaces `ms` as the progress mark: a Complete search records its budget (even when it ends early,
+    so it is not queued again for the same Pass), a stopped one the nodes it searched. An older eval's `ms` counts as
+    1000 nodes per ms.
+  - The multi copy finishes its own budget: a Job ends when both copies have. An eviction after the main copy ended
+    only cuts the Lines short.
+  - The live slice is gone: a Pass 1 search is short, so a running live Job is never evicted for another one.
+  - State file version 6: Pass times become on/off, per-copy Threads/Hash are dropped.
+
 - No `rebuild()`: `setPasses` uses `Queue.repass`, so a Pass change keeps the waiting order.
 - Pass counts are not in the SSE `QueueView`, only in the Admin status and the new gauge.
 - `kibitzer_evictions_total` has no `pass` label. The `upgrade` reason identifies deepening Jobs.

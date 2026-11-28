@@ -1,8 +1,10 @@
 # Default job time
 
 Answers the PRD open question "Default job time": how long should one Job (one position, MultiPV 5) search?
-Superseded by search Passes ([plans/search-passes.md](./plans/search-passes.md)): the default is now **1 s, 10 s,
-100 s** (`DEFAULT_PASSES_MS` in `shared/types.ts`), and a state file with a job time migrates to it. The measurements
+Superseded twice. First by search Passes ([plans/search-passes.md](./plans/search-passes.md)): 1 s, 10 s, 100 s. Then
+by fixed Berserk node budgets: **1M, 10M, 100M nodes** with SoftNodes and Hash 8 / 64 / 512 MB (`PASS_NODES` and
+`PASS_HASH_MB` in `shared/passes.ts`), which are not settings any more. A saved time maps onto them at 1 ms = 1000
+nodes. The measurements
 below still bound the depth each Pass reaches, read off the tables: 1 s is below the 1.9 s median for depth 20, 10 s
 reaches a median depth 25, and 100 s lies between depth 32 (median 48.9 s) and depth 36 (144.7 s). Before Passes, the
 default was **15 000 ms**, chosen below. Measured before the engine ran as two copies: the main copy (MultiPV 1, the

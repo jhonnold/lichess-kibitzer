@@ -113,19 +113,17 @@ describe('Queue', () => {
     q.setLatest(T, 'a', 1, 5, 0, true);
     q.addBackfill(T, 'a', [3], 0);
     const running = q.next()!;
-    expect(q.preempt(running, 0, 3000)).toBeNull();
+    expect(q.preempt(running)).toBeNull();
     q.setLatest(T, 'b', 2, 9, 1);
-    expect(q.preempt(running, 0, 3000)).toBe('backfill');
+    expect(q.preempt(running)).toBe('backfill');
   });
 
-  it('evicts a running live Job for another live position only once its slice is up', () => {
+  it('never evicts a running live Job for another live position', () => {
     const q = new Queue();
     q.setLatest(T, 'a', 1, 5, 0);
     const running = q.next()!;
-    expect(q.preempt(running, 5000, 3000)).toBeNull(); // nothing waits
     q.setLatest(T, 'b', 2, 9, 1);
-    expect(q.preempt(running, 2999, 3000)).toBeNull();
-    expect(q.preempt(running, 3000, 3000)).toBe('live');
+    expect(q.preempt(running)).toBeNull();
   });
 
   it('evicts a running live Job at once when its Board moves on or is untracked', () => {
@@ -133,19 +131,19 @@ describe('Queue', () => {
     q.setLatest(T, 'a', 1, 5, 0);
     const running = q.next()!;
     q.setLatest(T, 'a', 1, 6, 1);
-    expect(q.preempt(running, 0, 3000)).toBe('stale');
+    expect(q.preempt(running)).toBe('stale');
     q.removeBoard('a');
-    expect(q.preempt(running, 0, 3000)).toBe('stale');
+    expect(q.preempt(running)).toBe('stale');
   });
 
-  it('puts an evicted live Job at the top of backfill, where it stays while it is the latest ply', () => {
+  it('keeps a latest ply requeued to backfill there, at the top, while it is the latest ply', () => {
     const q = new Queue();
     q.setLatest(T, 'a', 1, 5, 0, true);
     q.addBackfill(T, 'a', [4], 0);
     q.setLatest(T, 'b', 2, 9, 1);
     const running = q.next()!;
     q.setLatest(T, 'c', 3, 2, 2);
-    expect(q.evict(running, 3)).toBe(true);
+    expect(q.requeue({ ...running, tier: 'backfill', since: 3 }, 3)).toBe(true);
     expect(q.current().map((j) => j.boardId)).toEqual(['c']);
     expect(q.deferred()).toEqual([{ tourId: T, boardId: 'b', board: 2, pass: 0, ply: 9, tier: 'backfill', since: 3 }]);
     expect(q.position('b', 9)).toBe(2);
@@ -410,14 +408,14 @@ describe('Queue', () => {
     const q = new Queue();
     q.setLatest(T, 'a', 1, 5, 0, false, 2);
     const running = q.next()!;
-    expect(q.preempt(running, 0, Infinity, 2)).toBeNull();
-    expect(q.preempt(running, 0, Infinity, 1)).toBe('upgrade'); // an Event went live
+    expect(q.preempt(running, 2)).toBeNull();
+    expect(q.preempt(running, 1)).toBe('upgrade'); // an Event went live
     q.addBackfill(T, 'a', [3], 1, () => 2);
-    expect(q.preempt(running, 0, Infinity, 2)).toBeNull(); // same Pass waits: keep going
+    expect(q.preempt(running, 2)).toBeNull(); // same Pass waits: keep going
     q.addBackfill(T, 'a', [2], 1, () => 1);
-    expect(q.preempt(running, 0, Infinity, 2)).toBe('upgrade');
+    expect(q.preempt(running, 2)).toBe('upgrade');
     q.setLatest(T, 'a', 1, 6, 2);
-    expect(q.preempt(running, 0, Infinity, 2)).toBe('stale');
+    expect(q.preempt(running, 2)).toBe('stale');
   });
 
   it('a Pass 0 Job is not evicted by a waiting deepening Job', () => {
@@ -426,7 +424,7 @@ describe('Queue', () => {
     q.setLatest(T, 'b', 2, 9, 1, false, 1);
     const running = q.next()!;
     expect(running.boardId).toBe('a');
-    expect(q.preempt(running, 5000, 3000, 2)).toBeNull();
+    expect(q.preempt(running, 2)).toBeNull();
   });
 
   it('repass moves waiting Jobs to their new Pass, keeps their place, and drops the finished ones', () => {
@@ -484,12 +482,12 @@ describe('Queue', () => {
       const q = new Queue();
       deep(q, 'x', [0, 1]);
       const running = q.next(2)!;
-      expect(q.preempt(running, 0, Infinity, 2)).toBeNull(); // other deep Jobs wait: keep going
-      expect(q.preempt(running, 0, Infinity, 1)).toBe('upgrade'); // an Event went live
+      expect(q.preempt(running, 2)).toBeNull(); // other deep Jobs wait: keep going
+      expect(q.preempt(running, 1)).toBe('upgrade'); // an Event went live
       q.setLatest(T, 'a', 1, 5, 0, false, 1);
-      expect(q.preempt(running, 0, Infinity, 2)).toBe('upgrade');
+      expect(q.preempt(running, 2)).toBe('upgrade');
       q.next();
-      expect(q.preempt(running, 0, Infinity, 2)).toBeNull();
+      expect(q.preempt(running, 2)).toBeNull();
     });
 
     it('requeues a stopped deep Job at the front, once', () => {

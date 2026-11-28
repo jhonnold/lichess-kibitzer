@@ -298,21 +298,25 @@ describe('statusLine', () => {
       text: 'Done · depth 21',
     });
   });
-  it('a Complete eval says how long it searched, when known', () => {
-    const e = { ...ev('complete', 24), ms: 10_000 };
-    expect(statusLine(withEval(mk(1, 3), 2, e), 2, null, q()).text).toBe('Done · depth 24 · 10 s');
-    expect(statusLine(withEval(mk(1, 3), 2, { ...e, ms: 6420 }), 2, null, q()).text).toBe('Done · depth 24 · 6.4 s');
+  it('a Complete eval says how far it searched, when known (an old one: its time, 1 ms = 1000 nodes)', () => {
+    const e = { ...ev('complete', 24), nodes: 10_000_000 };
+    expect(statusLine(withEval(mk(1, 3), 2, e), 2, null, q()).text).toBe('Done · depth 24 · 10M nodes');
+    const kept = { ...e, nodes: 6_420_000 };
+    expect(statusLine(withEval(mk(1, 3), 2, kept), 2, null, q()).text).toBe('Done · depth 24 · 6.4M nodes');
+    const old = { ...ev('complete', 24), ms: 1000 };
+    expect(statusLine(withEval(mk(1, 3), 2, old), 2, null, q()).text).toBe('Done · depth 24 · 1M nodes');
   });
   it('a deepening search of the ply is Deepening, at the deeper of its depth and the eval', () => {
-    const deeper = (depth: number) => ({ ...srch('g1', 2, depth), pass: 1, ms: 10_000 }) as SearchInfo;
-    const b = withEval(mk(1, 3), 2, { ...ev('complete', 24), ms: 1000 });
-    expect(statusLine(b, 2, deeper(18), q())).toEqual({ state: 'searching', text: 'Deepening · depth 24 · 10 s' });
-    expect(statusLine(b, 2, deeper(27), q()).text).toBe('Deepening · depth 27 · 10 s');
+    const deeper = (depth: number) =>
+      ({ ...srch('g1', 2, depth), pass: 1, nodes: 5e6, budget: 10_000_000 }) as SearchInfo;
+    const b = withEval(mk(1, 3), 2, { ...ev('complete', 24), nodes: 1_000_000 });
+    expect(statusLine(b, 2, deeper(18), q())).toEqual({ state: 'searching', text: 'Deepening · depth 24 · 10M nodes' });
+    expect(statusLine(b, 2, deeper(27), q()).text).toBe('Deepening · depth 27 · 10M nodes');
   });
   describe('deep analysis', () => {
     const req = (left: number, total = 4) => [{ boardId: 'g1', left, total }];
     const deepJob = (ply: number, depth: number) =>
-      ({ ...srch('g1', ply, depth, 'backfill'), pass: DEEP_PASS, ms: 100_000 }) as SearchInfo;
+      ({ ...srch('g1', ply, depth, 'backfill'), pass: DEEP_PASS, nodes: null, budget: 100_000_000 }) as SearchInfo;
     it('a pending request is Deep · k/n (k done of n), over Not analysed, Waiting, Done and backfill', () => {
       const deep = { state: 'deep', text: 'Deep · 1/4' };
       expect(statusLine(mk(1, 3, '1-0', false), 2, null, q([], 0, [], req(3)))).toEqual(deep);

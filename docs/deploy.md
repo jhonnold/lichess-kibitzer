@@ -9,7 +9,11 @@ requirements_, kept outside this repo). This doc says what the app needs from th
 - **Node** `^20.19.0 || >=22.12.0` and npm (check `node -v`).
 - **A UCI engine binary** readable and executable by the `kibitzer` user, outside `/home` (the unit sets
   `ProtectHome=true`). Default: Berserk at `/usr/local/bin/berserk`.
-- **Memory** for the engine defaults: Hash=1024 MB per copy plus Node's own footprint (sizing is homelab's). Two
+- **Berserk** with the `SoftNodes` option (its `uci` output lists it): the Passes are `go nodes` budgets tuned to
+  the build `1d2354d` (net `berserk-6fd12bbd95c8.nn`). Another engine, or a much changed Berserk, means re-measuring
+  them.
+- **Memory** per copy: about 49 MB plus the running Pass's Hash (8 MB Pass 1, 64 MB Pass 2, 512 MB deep analysis),
+  plus Node's own footprint (sizing is homelab's). Two
   copies of the engine run while any Event's Round is followed (main MultiPV 1, Lines MultiPV N; shared by all Events), none when Idle (no Event registered); CPU is both
   copies' Threads.
 - **Outbound HTTPS** to `lichess.org` (broadcast API and PGN stream) and `explorer.lichess.org` (opening names, only
@@ -42,12 +46,12 @@ before dropping privileges. If `node` is not `/usr/bin/node` (`command -v node`)
 All set in `/opt/lichess-kibitzer/.env` (template: [`.env.example`](../.env.example)). The unit adds
 `NODE_ENV=production`.
 
-| Var              | Default                                         | Notes                                                                                                    |
-| ---------------- | ----------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
-| `PORT`           | `8080`                                          | HTTP port.                                                                                               |
-| `ADMIN_PASSWORD` | unset                                           | Unset or empty refuses every login. Also the basic-auth password of `/api/admin/metrics` (user `admin`). |
-| `DATA_FILE`      | `data/state.json` (relative to the working dir) | Set to `/var/lib/lichess-kibitzer/state.json`: the only writable dir under `ProtectSystem=strict`.       |
-| `DEFAULT_ENGINE` | `berserk` (PATH lookup)                         | Engine path prefilled on the Admin page; each copy Threads=1, Hash=1024, the Lines copy MultiPV=5.       |
+| Var              | Default                                         | Notes                                                                                                             |
+| ---------------- | ----------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `PORT`           | `8080`                                          | HTTP port.                                                                                                        |
+| `ADMIN_PASSWORD` | unset                                           | Unset or empty refuses every login. Also the basic-auth password of `/api/admin/metrics` (user `admin`).          |
+| `DATA_FILE`      | `data/state.json` (relative to the working dir) | Set to `/var/lib/lichess-kibitzer/state.json`: the only writable dir under `ProtectSystem=strict`.                |
+| `DEFAULT_ENGINE` | `berserk` (PATH lookup)                         | Engine path prefilled on the Admin page; each copy Threads=1, SoftNodes, Hash per Pass; the Lines copy MultiPV=5. |
 
 The Archive is the Round files under `<dir of DATA_FILE>/rounds/<tourId>/<roundId>.json` (with the default
 `DATA_FILE`, `/var/lib/lichess-kibitzer/rounds/`). Back that directory up with `state.json`; never edit the files by hand.

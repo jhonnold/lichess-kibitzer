@@ -37,7 +37,7 @@ export class SiteState extends EventEmitter<SiteEvents> {
   ) {
     super();
     this.setMaxListeners(0); // one listener per SSE client; default cap 10 would warn
-    this.#settings = init.state?.settings ?? { engine: null, passesMs: [...T.DEFAULT_PASSES_MS] };
+    this.#settings = init.state?.settings ?? { engine: null, passes: [...T.DEFAULT_PASSES] };
     this.#primary = init.state?.primary ?? null;
     this.#deep = init.state?.deep ?? [];
     this.archive = new ArchiveRounds(store, {
@@ -185,8 +185,8 @@ export class SiteState extends EventEmitter<SiteEvents> {
     this.#saveState();
   }
 
-  setPasses(passesMs: T.PassesMs | null): void {
-    this.#settings = { ...this.#settings, passesMs };
+  setPasses(passes: T.PassesOn | null): void {
+    this.#settings = { ...this.#settings, passes };
     this.#saveState();
   }
 
@@ -271,7 +271,7 @@ export class SiteState extends EventEmitter<SiteEvents> {
 
   #saveState(): void {
     const state: T.PersistedState = {
-      version: 5,
+      version: 6,
       settings: this.#settings,
       primary: this.primary,
       events: this.events.map((rs) => rs.persisted()),

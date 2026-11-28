@@ -15,19 +15,13 @@ export interface Player {
  *  multi (MultiPV N, more Lines for Viewers). */
 export type EngineRole = 'main' | 'multi';
 
-/** One copy's own UCI options (Threads, Hash). */
-export interface EngineCopy {
-  threads: number;
-  hash: number; // MB
-}
-
 /** Kibitzer settings from the Admin page. options: shared by both copies, as sent in `setoption name X value V`, never
- *  Threads/Hash/MultiPV (each copy sets those); buttons are not stored. */
+ *  Threads/Hash/MultiPV/SoftNodes (the Kibitzer sets those: see COPY_OPTIONS); buttons are not stored. multiPv: the
+ *  multi copy's MultiPV (main's is 1). */
 export interface EngineConfig {
   path: string;
   options: Record<string, string>;
-  main: EngineCopy;
-  multi: EngineCopy & { multiPv: number };
+  multiPv: number;
 }
 
 export interface Move {
@@ -36,7 +30,7 @@ export interface Move {
   clock: number | null; // ms left for the mover after this move, from [%clk]
 }
 
-/** complete: ran its full job time (or ended early on a forced mate), or an interrupted deepening search that got deeper
+/** complete: ran its full node budget (or ended early on a forced mate), or an interrupted deepening search that got deeper
  *  than the eval it replaced; provisional: the Job was interrupted. */
 export type EvalKind = 'complete' | 'provisional';
 
@@ -56,8 +50,9 @@ export interface MultiLines {
 
 /** The main copy's search: score White POV (= lines[0].score); bestmove UCI; lines = its line (MultiPV 1), may be
  *  empty. multi: the multi copy's Lines of the same Job; null = it gave none (down, crashed). Absent in evals recorded
- *  before the second copy, whose `lines` held every MultiPV line: read the Lines with multiOf. ms: how long it searched
- *  (the Pass's time; an interrupted deepening search: its elapsed time); absent in evals recorded before Passes. */
+ *  before the second copy, whose `lines` held every MultiPV line: read the Lines with multiOf. nodes: how far it searched
+ *  (a Complete search: its Pass's node budget; an interrupted deepening search: the nodes it searched). ms: the same in
+ *  time, in evals recorded before node budgets (read both with nodesOf); neither in evals recorded before Passes. */
 export interface Eval {
   score: Score;
   depth: number;
@@ -65,6 +60,7 @@ export interface Eval {
   bestmove: string | null;
   lines: PvLine[];
   multi?: MultiLines | null;
+  nodes?: number;
   ms?: number;
 }
 
@@ -106,11 +102,11 @@ export interface RegisteredEvent {
 
 export const DEFAULT_TOP_N = 8;
 
-/** Search time of each Pass, ms: [0] right away, [1] in free time, [2] deep analysis, on demand only (run while no Event is live). A null slot is
- *  skipped; non-null values are strictly ascending. */
-export type PassesMs = [number, number | null, number | null];
-/** Passes of a fresh state file (and of a state file that had a job time). See docs/jobtime.md. */
-export const DEFAULT_PASSES_MS: PassesMs = [1000, 10_000, 100_000];
+/** Which Passes are on: [0] right away (always), [1] in free time, [2] deep analysis, on demand only (run while no
+ *  Event is live). Their node budgets are fixed: PASS_NODES. */
+export type PassesOn = [true, boolean, boolean];
+/** Passes of a fresh state file. */
+export const DEFAULT_PASSES: PassesOn = [true, true, true];
 
 /** Running Job's output so far: the main copy's (depth, nps, lines) and the multi copy's (null: not searching). Transient. */
 export interface SearchInfo {
@@ -124,7 +120,8 @@ export interface SearchInfo {
   startedAt: number; // ms epoch
   tier: Tier; // of the running Job
   pass: number; // of the running Job
-  ms: number; // its search time
+  nodes: number | null; // the main copy's nodes so far
+  budget: number; // its node budget
 }
 
 /** Queue as Viewers need it: current-tier Jobs in run order (position = index + 1), backfill count, the latest
@@ -175,7 +172,7 @@ export type SseEvent =
 /** Site-wide settings of the state file (not per Event). */
 export interface SiteSettings {
   engine: EngineConfig | null; // null = Admin page defaults
-  passesMs: PassesMs | null; // null = unset: Queue idles
+  passes: PassesOn | null; // null = unset: Queue idles
 }
 
 /** One registered Event as persisted: its own topN, Current Round's file and Dead-letter queue. */
@@ -202,7 +199,7 @@ export interface DeepRequest {
 /** data/state.json. events in registration order; primary = the tourId of the Primary Event (null when none); deep =
  *  deep analysis requests, oldest first (they outlive their Event). */
 export interface PersistedState {
-  version: 5;
+  version: 6;
   settings: SiteSettings;
   primary: string | null;
   events: PersistedEvent[];
