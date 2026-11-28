@@ -219,6 +219,7 @@ describe('SiteState', () => {
       event: null,
       round: null,
       search: null,
+      deepSearch: null,
       queue,
       stream: null,
     });

@@ -1,7 +1,6 @@
 import { DEFAULT_POSITION } from 'chess.js';
 import { describe, expect, it } from 'vitest';
 import { winPercent } from '../shared/accuracy.js';
-import { DEEP_PASS } from '../shared/passes.js';
 import type { Board, Eval, Ply, QueueView, Result, SearchInfo, Snapshot } from '../shared/types.js';
 import {
   barScore,
@@ -316,7 +315,7 @@ describe('statusLine', () => {
   describe('deep analysis', () => {
     const req = (left: number, total = 4) => [{ boardId: 'g1', left, total }];
     const deepJob = (ply: number, depth: number) =>
-      ({ ...srch('g1', ply, depth, 'backfill'), pass: DEEP_PASS, nodes: null, budget: 100_000_000 }) as SearchInfo;
+      ({ ...srch('g1', ply, depth, 'backfill'), pass: 2, deep: true, nodes: null, budget: 100_000_000 }) as SearchInfo;
     it('a pending request is Deep · k/n (k done of n), over Not analysed, Waiting, Done and backfill', () => {
       const deep = { state: 'deep', text: 'Deep · 1/4' };
       expect(statusLine(mk(1, 3, '1-0', false), 2, null, q([], 0, [], req(3)))).toEqual(deep);

@@ -1,6 +1,8 @@
 import { Chess } from 'chess.js';
 import type { Score } from '../shared/accuracy.js';
-import type { UciScore } from './engine/uci-parser.js';
+import type * as T from '../shared/types.js';
+import type { SearchResult } from './engine/engine.js';
+import type { UciInfo, UciScore } from './engine/uci-parser.js';
 
 /** UCI score (side to move at position `ply`) → White POV. Mate 0 = no eval (mated / stalemated). */
 export function toScore(s: UciScore, ply: number): Score | null {
@@ -21,4 +23,32 @@ export function pvToSan(fen: string, pv: string[]): string[] {
     }
   }
   return san;
+}
+
+export const toLine = (i: UciInfo, ply: number, fen: string): T.PvLine | null => {
+  const score = i.score && toScore(i.score, ply);
+  return score ? { score, depth: i.depth ?? 0, move: i.pv[0] ?? '', san: pvToSan(fen, i.pv) } : null;
+};
+
+export const toLines = (r: SearchResult, ply: number, fen: string) => r.lines.flatMap((l) => toLine(l, ply, fen) ?? []);
+
+/** From the main copy's search `r` and the multi copy's `multi` (null: none). null when `r` has no scored line. */
+export function toEval(
+  r: SearchResult,
+  ply: number,
+  fen: string,
+  kind: T.EvalKind,
+  multi: SearchResult | null = null,
+): T.Eval | null {
+  const lines = toLines(r, ply, fen);
+  if (!lines.length) return null;
+  const others = multi ? toLines(multi, ply, fen) : [];
+  return {
+    score: lines[0].score,
+    depth: lines[0].depth,
+    kind,
+    bestmove: r.bestmove === '(none)' ? null : r.bestmove,
+    lines,
+    multi: others.length ? { depth: others[0].depth, lines: others } : null,
+  };
 }

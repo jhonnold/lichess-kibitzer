@@ -23,6 +23,7 @@ export class SiteState extends EventEmitter<SiteEvents> {
   #retired: Promise<void> = Promise.resolve(); // Round writes of removed Events
   #search: T.SearchInfo | null = null;
   #searchTour: string | null = null;
+  #deepSearch: T.DeepSearch | null = null;
   #queue: T.QueueView = EMPTY_QUEUE;
   #seq = 0; // epochs are never reused, across Rounds, Events and re-adds
   #stateSaving: Promise<void> = Promise.resolve();
@@ -94,6 +95,9 @@ export class SiteState extends EventEmitter<SiteEvents> {
   get search(): T.SearchInfo | null {
     return this.#search;
   }
+  get deepSearch(): T.DeepSearch | null {
+    return this.#deepSearch;
+  }
   /** Deep analysis requests, oldest first. Don't mutate. */
   get deep(): readonly Readonly<T.DeepRequest>[] {
     return this.#deep;
@@ -111,6 +115,7 @@ export class SiteState extends EventEmitter<SiteEvents> {
         event: null,
         round: null,
         search: null,
+        deepSearch: structuredClone(this.#deepSearch),
         queue: structuredClone(this.#queue),
         stream: null,
       }
@@ -230,6 +235,12 @@ export class SiteState extends EventEmitter<SiteEvents> {
     this.emit('event', this.#searchTour, { type: 'search', search });
   }
 
+  /** The deep lanes' searches (null: none), site-wide. */
+  setDeepSearch(deep: T.DeepSearch | null): void {
+    this.#deepSearch = deep;
+    this.emit('event', null, { type: 'deep-search', deep });
+  }
+
   setQueue(queue: T.QueueView): void {
     this.#queue = queue;
     this.emit('event', null, { type: 'queue', queue });
@@ -253,6 +264,7 @@ export class SiteState extends EventEmitter<SiteEvents> {
       save: () => live() && this.#saveState(),
       nextEpoch: () => ++this.#seq,
       search: () => (this.#searchTour === id ? this.#search : null),
+      deepSearch: () => this.#deepSearch,
       queue: () => this.#queue,
       summaries: () => this.summaries(),
     };

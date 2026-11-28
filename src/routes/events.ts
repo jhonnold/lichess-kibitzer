@@ -4,7 +4,7 @@ import { viewers } from '../metrics.js';
 import type { SiteState } from '../site-state.js';
 
 export interface SseOpts {
-  throttleMs?: number; // min gap between `search` events per client; default 250 (~4/s)
+  throttleMs?: number; // min gap between `search` (and `deep-search`) events per client; default 250 (~4/s)
   heartbeatMs?: number; // comment line that keeps proxies from closing an idle stream; default 25 s
 }
 
@@ -30,16 +30,21 @@ export function eventsRouter(site: SiteState, opts: SseOpts = {}): Router {
     res.flushHeaders();
     viewers.inc();
     const send = (e: SseEvent) => res.write(`data: ${JSON.stringify(e)}\n\n`);
-    let pending: SseEvent | null = null;
+    // The latest `search` and `deep-search` waiting for the throttle (each kind coalesced on its own).
+    const pending = new Map<'search' | 'deep-search', SseEvent>();
     let timer: NodeJS.Timeout | undefined;
     let last = -Infinity;
     const flush = () => {
       clearTimeout(timer);
       timer = undefined;
-      if (!pending) return;
+      if (!pending.size) return;
       last = Date.now();
-      send(pending);
-      pending = null;
+      for (const e of pending.values()) send(e);
+      pending.clear();
+    };
+    const later = (e: SseEvent & { type: 'search' | 'deep-search' }) => {
+      pending.set(e.type, e);
+      timer ??= setTimeout(flush, Math.max(0, last + throttleMs - Date.now()));
     };
     let bound = tour ?? site.primary;
     let searching = false; // the last search queued or sent to this client is not null
@@ -50,10 +55,9 @@ export function eventsRouter(site: SiteState, opts: SseOpts = {}): Router {
           e = { type: 'search', search: null };
         }
         searching = e.search !== null;
-        pending = e;
-        timer ??= setTimeout(flush, Math.max(0, last + throttleMs - Date.now()));
-        return;
+        return later(e);
       }
+      if (e.type === 'deep-search') return later(e); // site-wide
       if (t !== null && t !== bound) return;
       flush();
       send(e);

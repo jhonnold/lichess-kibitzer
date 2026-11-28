@@ -71,6 +71,7 @@ describe('RoundState', () => {
       event,
       round: null,
       search: null,
+      deepSearch: null,
       queue: { current: [], backfill: 0, deferred: [], deep: [] },
       stream: null,
     });

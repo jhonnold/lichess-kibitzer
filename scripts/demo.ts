@@ -290,6 +290,7 @@ const running = await startServer({
       }),
     source,
     passNodes,
+    deepNodes: passNodes[2], // deep analysis, on its own pair
   },
   app: { probe: () => probeEngine(process.execPath, { args: [FAKE] }) },
   lichess,

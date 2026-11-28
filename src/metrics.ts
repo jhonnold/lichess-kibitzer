@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { basename } from 'node:path';
 import { collectDefaultMetrics, Counter, Gauge, Histogram, Registry } from 'prom-client';
-import type { EngineConfig, EngineRole } from '../shared/types.js';
+import type { EngineConfig } from '../shared/types.js';
 import type { Site } from './site.js';
 import type { SiteState } from './site-state.js';
 import type { Scheduler } from './scheduler.js';
@@ -34,7 +34,8 @@ function buildRev(): string {
 }
 const rev = buildRev();
 
-const ROLES: readonly EngineRole[] = ['main', 'multi'];
+/** The live pair and the deep pair (Scheduler.copyState). */
+const COPY_ROLES = ['main', 'multi', 'deep_main', 'deep_multi'] as const;
 
 export const buildInfo = new Gauge({
   name: 'kibitzer_build_info',
@@ -93,37 +94,38 @@ export const deepPliesLeft = new Gauge({
     if (src) this.set(src.state.deep.reduce((n, d) => n + d.left.length, 0));
   },
 });
-/** `role`: the engine copy, main (MultiPV 1) or multi (MultiPV N). */
+/** `role`: the engine copy: live main (MultiPV 1) or multi (MultiPV N), deep_main or deep_multi (the deep pair). */
 export const engineUp = new Gauge({
   name: 'kibitzer_engine_up',
-  help: '1 while the engine copy is up, 0 while restarting or idle (no Round, no deep request), by role (main, multi)',
+  help: '1 while the engine copy is up, 0 while restarting or idle, by role (main, multi, deep_main, deep_multi)',
   labelNames: ['role'],
   registers: [register],
   collect() {
     this.reset();
-    if (src) for (const role of ROLES) this.set({ role }, src.scheduler.copyState(role) === 'up' ? 1 : 0);
+    if (src) for (const role of COPY_ROLES) this.set({ role }, src.scheduler.copyState(role) === 'up' ? 1 : 0);
   },
 });
-/** `idle`: no engine wanted (no Round and no deep request, or stopped). Every state is exported, the current one as 1. */
+/** `idle`: no engine wanted (live pair: no Round; deep pair: no deep request; or stopped). Every state is exported, the
+ *  current one as 1. */
 export const engineState = new Gauge({
   name: 'kibitzer_engine_state',
-  help: '1 for the engine copy state: up, restarting, or idle (no Round, no deep request), by role (main, multi)',
+  help: '1 for the engine copy state: up, restarting, or idle, by role (main, multi, deep_main, deep_multi)',
   labelNames: ['role', 'state'],
   registers: [register],
   collect() {
     this.reset();
     if (!src) return;
-    for (const role of ROLES) {
+    for (const role of COPY_ROLES) {
       const now = src.scheduler.copyState(role) ?? 'idle';
       for (const state of ['up', 'restarting', 'idle']) this.set({ role, state }, state === now ? 1 : 0);
     }
   },
 });
 /** One outcome per Job run: recorded (an Eval, evicted Provisional ones included), empty (no scored line), discarded
- *  (an interrupted deepening Job no deeper than the eval it would replace; a deep Job evicted, or its eval refused as
- *  stale), dropped (a deep Job: also no longer wanted, or given up after its last crash), interrupted (engine restart;
- *  a deep Job: also halted and requeued), crashed (requeued) or dead_lettered (its last crash; never a deep Job).
- *  `pass`: the Job's Pass (0, 1, 2); deep Jobs are tier backfill, pass 2. */
+ *  (an interrupted deepening Job no deeper than the eval it would replace; a deep ply's eval refused as stale), dropped
+ *  (a deep ply: no such ply, or given up after its last crash), interrupted (engine restart), crashed (requeued) or
+ *  dead_lettered (its last crash; never a deep ply). `pass`: the Job's Pass (0, 1); deep plies are tier backfill, pass 2
+ *  (one count per ply, both lanes together, except crashes: per lane). */
 export const jobs = new Counter({
   name: 'kibitzer_jobs_total',
   help: 'Jobs run, by tier, pass and outcome (recorded, empty, discarded, dropped, interrupted, crashed, dead_lettered)',
@@ -139,12 +141,12 @@ export const evictions = new Counter({
 /** The Scheduler's restart count is already monotonic for the process, so the counter mirrors it at scrape time. */
 export const engineRestarts = new Counter({
   name: 'kibitzer_engine_restarts_total',
-  help: 'Engine copy restarts since the process started, by role (main, multi)',
+  help: 'Engine copy restarts since the process started, by role (main, multi, deep_main, deep_multi)',
   labelNames: ['role'],
   registers: [register],
   collect() {
     this.reset();
-    if (src) for (const role of ROLES) this.inc({ role }, src.scheduler.copyRestarts(role));
+    if (src) for (const role of COPY_ROLES) this.inc({ role }, src.scheduler.copyRestarts(role));
   },
 });
 
@@ -153,8 +155,8 @@ export const jobDuration = new Histogram({
   name: 'kibitzer_job_duration_seconds',
   help: 'Wall time of Jobs that recorded an Eval',
   labelNames: ['tier', 'pass', 'kind'],
-  // Around the default Passes (1, 10, 100 s); low buckets: pre-empted Jobs are short.
-  buckets: [0.1, 0.25, 0.5, 0.9, 1.1, 2, 5, 9, 11, 20, 30, 60, 90, 110, 300],
+  // Around the Passes (~1 s, ~7 s) and a deep ply (~66 s, up to 2.5× over); low buckets: pre-empted Jobs are short.
+  buckets: [0.1, 0.25, 0.5, 0.9, 1.1, 2, 5, 9, 11, 20, 30, 60, 90, 110, 200, 300, 400],
   registers: [register],
 });
 export const jobDepth = new Histogram({

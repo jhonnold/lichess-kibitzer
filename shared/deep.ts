@@ -12,10 +12,10 @@ export function noLegalMoves(b: Readonly<Board>): boolean {
   return chess.moves().length === 0;
 }
 
-/** The ply's eval came from a deep search: a Complete eval of at least DEEP_NODES. */
-export function deepSearched(b: Readonly<Board>, ply: number): boolean {
+/** The ply's eval came from a deep search: a Complete eval of at least `nodes` (the deep budget). */
+export function deepSearched(b: Readonly<Board>, ply: number, nodes = DEEP_NODES): boolean {
   const e = b.plies[ply]?.eval;
-  return e?.kind === 'complete' && nodesOf(e) >= DEEP_NODES;
+  return e?.kind === 'complete' && nodesOf(e) >= nodes;
 }
 
 /** How a deep request picks its plies. restart: every ply (ply 0 included, a final position with no legal moves not);
@@ -23,12 +23,12 @@ export function deepSearched(b: Readonly<Board>, ply: number): boolean {
 export type DeepMode = 'restart' | 'resume';
 
 /** The plies a deep request searches, last first (deep analysis runs backwards). */
-export function deepPlies(b: Readonly<Board>, mode: DeepMode): number[] {
+export function deepPlies(b: Readonly<Board>, mode: DeepMode, nodes = DEEP_NODES): number[] {
   const latest = b.plies.length - 1;
   const out: number[] = [];
   for (let i = latest; i >= 0; i--) {
     if (i === latest && noLegalMoves(b)) continue;
-    if (mode === 'resume' && deepSearched(b, i)) continue;
+    if (mode === 'resume' && deepSearched(b, i, nodes)) continue;
     out.push(i);
   }
   return out;

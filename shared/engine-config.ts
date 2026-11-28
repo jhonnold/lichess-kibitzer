@@ -5,6 +5,8 @@ import type { EngineConfig, EngineRole } from './types.js';
 export const COPY_OPTIONS: readonly string[] = ['Threads', 'Hash', 'MultiPV', 'SoftNodes'];
 export const DEFAULT_MULTI_PV = 5;
 export const MAX_MULTI_PV = 256;
+/** Deep analysis's multi copy: fixed, whatever the Lines setting (search-budgets ADR 0002). */
+export const DEEP_MULTI_PV = 5;
 
 /** A config with the multi copy at MultiPV `multiPv`. */
 export const engineConfig = (
