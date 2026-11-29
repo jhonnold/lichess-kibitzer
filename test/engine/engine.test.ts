@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Chess } from 'chess.js';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Engine, probeEngine } from '../../src/engine/engine.js';
 import type { UciInfo } from '../../src/engine/uci-parser.js';
 
@@ -128,7 +128,8 @@ describe('Engine', () => {
     await delay(30);
     e.pause();
     expect(e.paused).toBe(true);
-    expect(readFileSync(`/proc/${e.pid}/stat`, 'utf8').split(' ')[2]).toBe('T');
+    const state = () => readFileSync(`/proc/${e.pid}/stat`, 'utf8').split(' ')[2];
+    await vi.waitFor(() => expect(state()).toBe('T')); // the signal lands asynchronously
     await delay(300);
     e.resume();
     expect(e.paused).toBe(false);
