@@ -35,6 +35,7 @@
     stale: 'its Board moved on',
     backfill: 'a live position waited',
     upgrade: 'a shorter Pass waited, an Event went live, or its Pass was turned off',
+    pool: 'the pool was full: a new Job needed its room',
   };
   const search = $derived(
     status.running && snap?.search?.boardId === status.running.boardId && snap.search.ply === status.running.ply
