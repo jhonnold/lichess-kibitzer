@@ -12,11 +12,16 @@ requirements_, kept outside this repo). This doc says what the app needs from th
 - **Berserk** with the `SoftNodes` option (its `uci` output lists it): the Passes are `go nodes` budgets tuned to
   the build `1d2354d` (net `berserk-6fd12bbd95c8.nn`). Another engine, or a much changed Berserk, means re-measuring
   them.
-- **Memory** per copy: about 49 MB plus its Hash (live: 8 MB Pass 1, 64 MB Pass 2; deep analysis: 512 MB), plus Node's
-  own footprint (sizing is homelab's). Two live copies run while any Event's Round is followed (main MultiPV 1, Lines
-  MultiPV N; shared by all Events), none when Idle. Two more, the deep pair (main MultiPV 1, multi MultiPV 5, about
-  1.1 GB together), run while a deep analysis request is pending, alongside the live pair.
-- **CPU**: one thread per copy, so up to 4 busy cores with deep analysis running. Production: 6 vCPU, 4 GiB RAM.
+- **Memory** per engine process: about 49 MB plus its Hash (live: 8 MB Pass 1, 64 MB Pass 2; deep analysis: 512 MB),
+  plus Node's own footprint (sizing is homelab's). Each started live Job has its own pair (main MultiPV 1, Lines
+  MultiPV N): the running one, and paused ones (SIGSTOP: no CPU, their memory held), about 114 MB a Pass 1 pair and
+  226 MB a Pass 2 pair, held under a 2048 MB pool (estimated; `kibitzer_engine_pool_mb`). A finished Job's pair stays
+  as a spare for the next Job; none run when Idle. Two more, the deep pair (main MultiPV 1, multi MultiPV 5, about
+  1.1 GB together), run while a deep analysis request is pending, alongside the live ones. At live load (a new
+  position about every 18 s) a few Jobs are paused at most. A paused engine never reads its stdin, so it does not exit
+  when Node dies: the unit's `KillMode=mixed` (SIGKILL to the whole cgroup once the service stops) is what cleans
+  them up after a crash. Keep it.
+- **CPU**: one thread per copy, so up to 4 busy cores with deep analysis running (paused processes use none). Production: 6 vCPU, 4 GiB RAM.
 - **Outbound HTTPS** to `lichess.org` (broadcast API and PGN stream) and `explorer.lichess.org` (opening names, only
   for Boards whose PGN has no `Opening` tag).
 - **Inbound** TCP on `PORT` (default 8080) from the reverse proxy only. The app binds all interfaces.
@@ -101,16 +106,20 @@ the Admin cookie; with no `ADMIN_PASSWORD` it always answers 401.
 - `kibitzer_engine_state{role,state}`: per engine copy (`role` `main` or `multi` for the live pair, `deep_main` or
   `deep_multi` for the deep pair), 1 for the current state (`up`, `restarting`, or `idle`: live pair with no Round,
   deep pair with no deep request), 0 for the others. `kibitzer_engine_up{role}`: 1 while up (0 both while
-  restarting and when idle); `kibitzer_engine_restarts_total{role}`: restarts since boot
+  restarting and when idle); `kibitzer_engine_restarts_total{role}`: crashes and failed launches since boot, each
+  followed by a backoff (live processes that end with their Job are not restarts)
+- `kibitzer_jobs_paused{pass}`: paused Jobs. `kibitzer_engine_processes{role}`: live engine processes (running and
+  paused Jobs', and spares). `kibitzer_engine_pool_mb{kind}`: their estimated memory (`used`) and the cap (`cap`)
 - `kibitzer_jobs_total{tier,pass,outcome}`: one outcome per Job run. `recorded` (an Eval, evicted Provisional ones
   included), `empty` (the search gave no scored line), `discarded` (a stopped deepening Job that got no deeper than
   the eval it would replace; a deep ply's eval refused as stale, then searched again), `dropped` (a Round swap, an
-  untrack or a stop; a deep ply also when it is gone or given up after its last crash), `interrupted` (engine
+  untrack or a stop; a paused search of a position that changed or left the Queue; a deep ply also when it is gone or given up after its last crash), `interrupted` (engine
   restart), `crashed` (the engine died; requeued; for a deep ply, per lane) or `dead_lettered` (its last crash; never a
   deep ply). Deep analysis plies are `tier="backfill"`, `pass="2"`
 - `kibitzer_job_duration_seconds`, `kibitzer_job_depth` and `kibitzer_job_nps` (histograms, `tier`, `pass` and
   `kind` labels; depth and nps also `role`): Jobs that recorded an Eval; `kind` is `complete` when it ran its full
-  time; nps is the copy's last report
+  budget; duration is search time (paused time not counted); nps is the copy's last report, or for a Job that was
+  paused, its nodes over its search time
 - `kibitzer_lichess_requests_total{endpoint,outcome}`: every Lichess API call. `endpoint` is `event`, `round`, `pgn`
   (a past Round's games, for the import) or `explorer`; `outcome` is `ok`, `http_error`, `rate_limited` (a 429),
   `timeout`, `network` (no response, or a broken or non-JSON body) or `paused` (refused locally during the minute after a 429).
@@ -120,8 +129,10 @@ the Admin cookie; with no `ADMIN_PASSWORD` it always answers 401.
   closed it, about once a minute after a Round finishes), `http_error`, `rate_limited` or `network`
 - Deprecated, to be removed: `kibitzer_lichess_rate_limited_total{source}` (`stream` or `api`) and
   `kibitzer_opening_lookups_total`; use `kibitzer_lichess_requests_total` and the reconnect `reason`
-- `kibitzer_evictions_total{reason}`: running Jobs stopped early (`stale`, `live`, `backfill`, `upgrade`: a
-  deepening Job gave way to a lower Pass, or its Pass was turned off). Deep analysis is never evicted
+- `kibitzer_pauses_total{reason}`: running Jobs paused for another one, no work lost (`stale`: its Board moved on,
+  `backfill`: a live position waited, `upgrade`: a deepening Job gave way to a lower Pass).
+  `kibitzer_evictions_total{reason}`: Jobs stopped early, their search lost (`upgrade`: its Pass was turned off,
+  `pool`: a paused Job stopped to make room in the pool). Deep analysis is never paused or evicted
 - `kibitzer_following`: the number of registered Events. `kibitzer_follower_polls_total{event,outcome}`: Event polls
   (every 60 s) per Event (its tourId), `ok` or `error` (the Event fetch or the Round swap failed); series of removed
   Events stay. `kibitzer_follower_last_success_timestamp_seconds{event}`: when that Event was last fetched, no sample

@@ -172,3 +172,33 @@ Decisions (2026-11-28, with the user):
 - Spawn time was measured on `coder` with a warm page cache (3.3 ms). Production starts colder; this is assumed to be still ≪ 1.2 s. If the first live Round shows otherwise, add reuse of idle processes then.
 - `engines` / Clear Hash: with `ucinewgame` before every search, the button no longer does anything. Keep it pointed at the running Run's processes (assumed), or remove it?
 - The 49 MB per-process figure comes from the ADR's Hash 16 measurement on `coder`. `kibitzer_engine_pool_mb` is an estimate, not RSS.
+
+## As built
+
+How the stack differs from the plan above.
+
+- **Spares.** A finished Job's process becomes its copy's spare, one per copy, and the next Job starts on it. The plan
+  said no reuse: Berserk starts in 3.3 ms. The fake engine takes about 82 ms to start, against 5 ms test Jobs, so
+  spawning a pair per Job made the e2e tests time out. Each search still starts with `ucinewgame`, and a spare is
+  quit on a config change, at Idle and at shutdown. Spares are not counted in the pool.
+- **A Job whose Pass is turned off is stopped with `stop`, not killed.** It is recorded as before (keep-if-deeper).
+  A pool drop also uses `stop` (it resumes the paused process for the few ms its search takes to end), so both reuse
+  the existing recording path. `evalOfLines` is used only for the Provisional eval at a pause.
+- **`setEngine` launches each copy once to check the config**, then quits it. Jobs launch their own processes later.
+- **Shutdown and config changes wait for every process to exit**: killed Runs, spares and quitting processes.
+- `Scheduler.engine` / `engines` are the running Job's processes (null / empty between Jobs). `copyState` is `up`
+  unless a crash backoff is pending or the last launch failed.
+- **Load.** The burst test uses the ADR's measured load (a new position about every 18 s across 8 Boards, random
+  arrivals): at most 3-4 Jobs are paused, and none about 90% of the time. A simulation at twice that load paused up to
+  17, and at three times the Queue no longer keeps up, so the pool cap matters only under overload. The plan's
+  "one per (Pass, tier)" did not hold with random arrivals.
+- The Grafana dashboard `lichess-kibitzer` was not changed. Its eviction panels ("Evictions / min by reason",
+  "Eviction share of recorded Jobs", "Evictions / day by reason") now show lost work only; pauses need
+  `kibitzer_pauses_total`.
+
+Known gaps:
+
+- `kibitzer_engine_pool_mb` is an estimate (49 MB + Hash per process), not RSS, and leaves out the spares.
+- A pause right after a Job starts can come before its first info line: then there is no Provisional eval.
+- Clear Hash (Admin) goes to the running Job's processes only; with `ucinewgame` before every search it changes
+  nothing.
