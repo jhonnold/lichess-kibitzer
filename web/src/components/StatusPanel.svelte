@@ -43,7 +43,7 @@
       : null,
   );
   /** "21... Nc6": the position's move when the Board is in the Snapshot (Tracked), else the ply. */
-  const moveLabel = (d: DeadJob | EvictedJob) => {
+  const moveLabel = (d: Pick<DeadJob | EvictedJob, 'boardId' | 'ply'>) => {
     const san = snap?.round?.boards.find((b) => b.id === d.boardId)?.plies[d.ply]?.move?.san;
     return san ? ` (${formatLine(d.ply - 1, [san])})` : '';
   };
@@ -239,13 +239,39 @@
 </article>
 
 <article>
-  <h2>Recent evictions</h2>
+  <h2>Paused Jobs</h2>
+  <p class="muted">
+    Engine pool: {status.pool.usedMb} of {status.pool.capMb} MB (estimated, running and paused Jobs)
+  </p>
+  {#if status.paused.length}
+    <ul>
+      {#each status.paused as p (`${p.job.boardId}:${p.job.ply}`)}
+        <li>
+          <span>
+            <b>Board {boardNo(p.job.boardId)}</b> · ply {p.job.ply}{moveLabel(p.job)} · Pass {p.job.pass + 1}<br
+            /><small>
+              {eventName(p.job.tourId)} · {p.nodes === null ? '–' : formatNodes(p.nodes)} of {formatNodes(p.budget)} nodes
+              ·
+              {p.job.tier}
+            </small>
+          </span>
+        </li>
+      {/each}
+    </ul>
+  {:else}
+    <p class="muted">None. A Job that gives way to another is paused, and resumed later with nothing lost.</p>
+  {/if}
+</article>
+
+<article>
+  <h2>Recent pauses and drops</h2>
   {#if status.evictions.length}
     <ul>
       {#each status.evictions as v, i (i)}
         <li>
           <span>
-            <b>Board {v.board}</b> · ply {v.ply}{moveLabel(v)} · depth {v.depth ?? '–'}<br /><small>
+            <b>Board {v.board}</b> · ply {v.ply}{moveLabel(v)} · {v.action === 'paused' ? 'paused' : 'stopped'} · depth
+            {v.depth ?? '–'}<br /><small>
               {eventName(v.tourId)} · {new Date(v.at).toLocaleTimeString()} · {REASON[v.reason]}
             </small>
           </span>
@@ -253,7 +279,7 @@
       {/each}
     </ul>
   {:else}
-    <p class="muted">None yet. A Job stopped early, and why, shows here.</p>
+    <p class="muted">None yet. A Job paused or stopped early, and why, shows here.</p>
   {/if}
 </article>
 

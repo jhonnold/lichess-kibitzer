@@ -13,7 +13,7 @@ collectDefaultMetrics({ register, prefix: 'kibitzer_' });
 /** What the scrape-time metrics read. Set by createApp; before that they report nothing. */
 export interface MetricSources {
   state: Pick<SiteState, 'settings' | 'queue' | 'events' | 'deep'>;
-  scheduler: Pick<Scheduler, 'copyState' | 'copyRestarts' | 'passCounts'>;
+  scheduler: Pick<Scheduler, 'copyState' | 'copyRestarts' | 'passCounts' | 'paused' | 'pool' | 'processes'>;
   site: Pick<Site, 'status'>;
   defaultEngine: EngineConfig;
 }
@@ -73,6 +73,46 @@ export const queuePassDepth = new Gauge({
     if (!src) return;
     const n = src.scheduler.passCounts;
     for (let pass = 0; pass < 3; pass++) this.set({ pass: String(pass) }, n[pass] ?? 0);
+  },
+});
+/** Paused Jobs (SIGSTOP; their processes held), by Pass, read at scrape time. */
+export const jobsPaused = new Gauge({
+  name: 'kibitzer_jobs_paused',
+  help: 'Paused Jobs (their engine processes stopped, held for resuming), by pass (0, 1)',
+  labelNames: ['pass'],
+  registers: [register],
+  collect() {
+    this.reset();
+    if (!src) return;
+    const n = [0, 0];
+    for (const p of src.scheduler.paused) n[p.job.pass] = (n[p.job.pass] ?? 0) + 1;
+    n.forEach((v, pass) => this.set({ pass: String(pass) }, v));
+  },
+});
+/** Live engine processes (running and paused Jobs', and the spares), by copy. */
+export const engineProcesses = new Gauge({
+  name: 'kibitzer_engine_processes',
+  help: 'Live engine processes of running and paused Jobs, and spares, by role (main, multi)',
+  labelNames: ['role'],
+  registers: [register],
+  collect() {
+    this.reset();
+    if (!src) return;
+    for (const role of ['main', 'multi'] as const) this.set({ role }, src.scheduler.processes[role]);
+  },
+});
+/** Estimated memory of the running and paused Jobs' processes (49 MB + Hash each), and its cap. */
+export const enginePoolMb = new Gauge({
+  name: 'kibitzer_engine_pool_mb',
+  help: "Estimated memory (MB) of the running and paused Jobs' engine processes (kind used), and its cap (kind cap)",
+  labelNames: ['kind'],
+  registers: [register],
+  collect() {
+    this.reset();
+    if (!src) return;
+    const { usedMb, capMb } = src.scheduler.pool;
+    this.set({ kind: 'used' }, usedMb);
+    this.set({ kind: 'cap' }, capMb);
   },
 });
 export const deadLetterSize = new Gauge({

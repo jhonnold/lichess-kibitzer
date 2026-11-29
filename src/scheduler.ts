@@ -164,7 +164,11 @@ export class Scheduler {
   get paused(): { job: Job; nodes: number | null; budget: number }[] {
     return [...this.started.values()]
       .filter((r) => r !== this.run)
-      .map((r) => ({ job: { ...r.job }, nodes: r.main.nodes, budget: r.budget }));
+      .map((r) => ({
+        job: this.queue.get(r.job.boardId, r.job.ply) ?? { ...r.job }, // as queued: its tier may have changed
+        nodes: r.main.nodes,
+        budget: r.budget,
+      }));
   }
 
   /** Up unless that copy's last process crashed (a relaunch backoff is pending) or could not be launched; Jobs run only
@@ -187,6 +191,15 @@ export class Scheduler {
   /** The estimated memory of the started Jobs' processes, and the cap it is held under (MB). */
   get pool(): { usedMb: number; capMb: number } {
     return { usedMb: this.usedMb, capMb: this.opts.poolMb ?? POOL_MB };
+  }
+
+  /** Live processes per copy: the running and paused Jobs', and the spare. */
+  get processes(): Record<T.EngineRole, number> {
+    const n = { main: 0, multi: 0 };
+    for (const r of [...this.started.values(), ...this.stopping])
+      for (const role of ROLES) if (r.proc[role] && !r.proc[role].exited) n[role]++;
+    for (const role of ROLES) if (this.spare[role]) n[role]++;
+    return n;
   }
 
   private get usedMb(): number {

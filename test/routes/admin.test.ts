@@ -7,6 +7,7 @@ import type { FollowStatus } from '../../src/follower.js';
 import { LichessError, type RoundInfo } from '../../src/lichess/api.js';
 import { SiteState } from '../../src/site-state.js';
 import type { CopyRole, DeepLanes, DeepProgress, DeepResult, EngineState } from '../../src/scheduler.js';
+import type { Job } from '../../shared/queue.js';
 import type { JobTiming } from '../../shared/timing.js';
 import { DEFAULT_PASSES } from '../../shared/types.js';
 import { engineConfig } from '../../shared/engine-config.js';
@@ -48,6 +49,9 @@ function setup(adminPassword = 'pw') {
     passCounts: [] as number[],
     passNodes: [1e6, 1e7] as const,
     evictions: [],
+    paused: [] as { job: Job; nodes: number | null; budget: number }[],
+    pool: { usedMb: 0, capMb: 2048 },
+    processes: { main: 0, multi: 0 },
     requestDeep: vi.fn(async (_t: string, _r: string, boardId: string): Promise<DeepResult> =>
       boardId === 'gameNone' ? 'unknown board' : boardId === 'gameLive' ? 'live board' : 'ok',
     ),
@@ -368,7 +372,7 @@ describe('admin routes', () => {
     await login(agent);
     const idle = {
       engine: defaultEngine,
-      engineRunning: false,
+      engineRunning: true,
       copies: { main: { state: 'up', restarts: 2 }, multi: { state: 'up', restarts: 1 } },
       deepCopies: { main: { state: 'up', restarts: 4 }, multi: { state: 'up', restarts: 3 } },
       timing: [],
@@ -378,6 +382,8 @@ describe('admin routes', () => {
       queue: { current: [], backfill: 0, deferred: [], deep: [] },
       passCounts: [],
       evictions: [],
+      paused: [],
+      pool: { usedMb: 0, capMb: 2048 },
       tracked: 0,
       primary: null,
       events: [],
