@@ -113,6 +113,7 @@ export class Scheduler {
   private readonly copies: Record<T.EngineRole, Copy> = { main: newCopy(), multi: newCopy() };
   private run: Run | null = null; // the running Job
   private readonly started = new Map<string, Run>(); // every started Job (running and paused), by boardId:ply
+  private readonly quitting = new Set<Promise<void>>(); // finished Jobs' processes on their way out
   private launching: Job | null = null; // out of the Queue, its processes being launched
   /** A finished Job's process per copy, kept for the next Job (each search starts with `ucinewgame`); with its exit
    *  listener's remover. */
@@ -336,7 +337,7 @@ export class Scheduler {
         this.cancelPendingRestart(role);
         c.backoff = RESTART_MIN_MS;
         try {
-          void (await this.launchEngine(role)).quit();
+          await (await this.launchEngine(role)).quit();
           c.launchFailed = false;
         } catch (err) {
           c.launchFailed = true;
@@ -407,7 +408,7 @@ export class Scheduler {
       this.cancelPendingRestart(role);
       Object.assign(this.copies[role], { backoff: RESTART_MIN_MS, launchFailed: false });
     }
-    this.quitSpares();
+    await this.quitSpares();
     this.site.setSearch(null, null);
   }
 
@@ -524,7 +525,7 @@ export class Scheduler {
     run.pauses++;
     this.run = null;
     if (!this.queue.requeue({ ...run.job, started: true }, now))
-      this.kill(run, 'reap'); // its ply is gone
+      void this.kill(run, 'reap'); // its ply is gone
     else {
       if (run.job.pass === 0) this.provisional(run);
       pauses.inc({ reason: why });
@@ -560,20 +561,19 @@ export class Scheduler {
         run.rs.epoch(boardId) === run.epoch
       )
         continue;
-      this.kill(run, 'reap');
+      void this.kill(run, 'reap');
     }
   }
 
   /** End a Run's processes now (SIGKILL), on purpose; `stop` says what becomes of its Job (finish). A queued Job of it
-   *  starts from scratch next time. */
-  private kill(run: Run, stop: 'restart' | 'drop' | 'reap'): void {
+   *  starts from scratch next time. Resolves once they have exited. */
+  private kill(run: Run, stop: 'restart' | 'drop' | 'reap'): Promise<void> {
     run.stop = stop;
     run.ending = true;
     const k = keyOf(run.job);
     if (this.started.get(k) === run) this.started.delete(k);
     this.queue.markStarted(run.job.boardId, run.job.ply, false);
-    void run.proc.main.kill();
-    void run.proc.multi?.kill();
+    return Promise.all([run.proc.main.kill(), run.proc.multi?.kill()]).then(() => {});
   }
 
   private publishQueue(): void {
@@ -637,9 +637,8 @@ export class Scheduler {
       this.launching = null;
     }
     if (!main || this.halting || this.site.event(job.tourId) !== rs) {
-      void main?.quit();
-      void multi?.quit();
       this.queue.requeue(job, this.now);
+      await Promise.all([main?.quit(), multi?.quit()]);
       return null;
     }
     const moves = rs
@@ -928,7 +927,12 @@ export class Scheduler {
 
   /** A finished Job's process becomes that copy's spare, unless it has one (or no Job is wanted): then it quits. */
   private keepSpare(role: T.EngineRole, e: Engine): void {
-    if (this.spare[role] || !this.wanted || this.halting || e.exited) return void e.quit();
+    if (this.spare[role] || !this.wanted || this.halting || e.exited) {
+      const q = e.quit();
+      this.quitting.add(q);
+      void q.finally(() => this.quitting.delete(q));
+      return;
+    }
     const exit = (code: number | null, signal: NodeJS.Signals | null) => {
       if (this.spare[role]?.engine !== e) return;
       this.spare[role] = null;
@@ -940,14 +944,15 @@ export class Scheduler {
     this.spare[role] = { engine: e, detach: () => e.off('exit', exit) };
   }
 
-  /** Quit both spares (config change, no Round wanted, shutdown). */
-  private quitSpares(): void {
-    for (const role of ROLES) {
+  /** Quit both spares (config change, no Round wanted, shutdown); resolves once they have exited. */
+  private async quitSpares(): Promise<void> {
+    const quits = ROLES.map((role) => {
       const s = this.spare[role];
       this.spare[role] = null;
       s?.detach();
-      void s?.engine.quit();
-    }
+      return s?.engine.quit();
+    });
+    await Promise.all(quits);
   }
 
   /** That copy's spare, else a new process for a Job; on failure remember it and back off. Never throws. */
@@ -995,9 +1000,9 @@ export class Scheduler {
     const mine = (j: Job | null | undefined) => !!j && (tourId === undefined || j.tourId === tourId);
     const runs = [...this.started.values()].filter((r) => mine(r.job));
     this.halting = tourId === undefined || mine(this.run?.job) || mine(this.launching);
-    if (tourId === undefined) this.quitSpares();
-    for (const r of runs) this.kill(r, how);
-    await Promise.all(runs.map((r) => r.settled));
+    const gone = runs.map((r) => this.kill(r, how));
+    if (tourId === undefined) gone.push(this.quitSpares(), ...this.quitting);
+    await Promise.all([...gone, ...runs.map((r) => r.settled)]);
     if (!this.halting) return;
     await this.loop;
     this.halting = false;

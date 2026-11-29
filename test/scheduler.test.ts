@@ -392,8 +392,7 @@ describe('Scheduler', () => {
       expect(go).toContain('go nodes 5000');
       expect(go).toContain('go nodes 10000');
       expect(log.filter((l) => l === 'ucinewgame')).toHaveLength(go.length);
-      // each go right after ucinewgame + isready
-      log.forEach((l, i) => l.startsWith('go ') && expect(log.slice(i - 2, i)).toEqual(['ucinewgame', 'isready']));
+      // (each go right after ucinewgame + isready is the Engine's, tested there: here several processes share the log)
       const hashes = log.filter((l) => l.startsWith('setoption name Hash')).map((l) => Number(l.split(' ').at(-1)));
       expect(hashes[0]).toBe(8);
       expect(hashes).toContain(64);
