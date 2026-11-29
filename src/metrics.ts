@@ -132,9 +132,17 @@ export const jobs = new Counter({
   labelNames: ['tier', 'pass', 'outcome'],
   registers: [register],
 });
+/** A Job stopped early, its work lost: its Pass was turned off (upgrade). A Job that gives way is paused instead. */
 export const evictions = new Counter({
   name: 'kibitzer_evictions_total',
-  help: 'Running Jobs stopped early, by reason (stale, live, backfill, upgrade)',
+  help: 'Running Jobs stopped early, their work lost, by reason (upgrade: its Pass was turned off)',
+  labelNames: ['reason'],
+  registers: [register],
+});
+/** A running Job paused (SIGSTOP) to let another run, resumed later with no work lost. */
+export const pauses = new Counter({
+  name: 'kibitzer_pauses_total',
+  help: 'Running Jobs paused for another Job, by reason (stale, backfill, upgrade)',
   labelNames: ['reason'],
   registers: [register],
 });
@@ -153,7 +161,7 @@ export const engineRestarts = new Counter({
 /** `tier` and `pass` are the Job's, `kind` whether it ran its full budget (`complete`) or was stopped (`provisional`). */
 export const jobDuration = new Histogram({
   name: 'kibitzer_job_duration_seconds',
-  help: 'Wall time of Jobs that recorded an Eval',
+  help: 'Search time of Jobs that recorded an Eval (paused time not counted)',
   labelNames: ['tier', 'pass', 'kind'],
   // Around the Passes (~1 s, ~7 s) and a deep ply (~66 s, up to 2.5× over); low buckets: pre-empted Jobs are short.
   buckets: [0.1, 0.25, 0.5, 0.9, 1.1, 2, 5, 9, 11, 20, 30, 60, 90, 110, 200, 300, 400],

@@ -11,10 +11,10 @@ import { Engine, type SearchResult } from './engine/engine.js';
 import type { UciInfo } from './engine/uci-parser.js';
 import type { RoundInfo } from './lichess/api.js';
 import type { SourceFactory } from './lichess/stream.js';
-import { evictions, jobDepth, jobDuration, jobNps, jobs } from './metrics.js';
+import { evictions, jobDepth, jobDuration, jobNps, jobs, pauses } from './metrics.js';
 import { Feed } from './feed.js';
 import type { OpeningFetch } from './opening.js';
-import { toEval, toLine } from './pv.js';
+import { evalOfLines, toEval, toLine } from './pv.js';
 import type { RoundState } from './round-state.js';
 import type { SiteState } from './site-state.js';
 
@@ -47,20 +47,52 @@ interface Half {
   nodes: number | null;
 }
 
-/** The Job being searched, by both copies (multi null: it was down when the Job started), each on its own node budget.
- *  stop = why it was told to stop (null = it ran its full budget); evicted = why, for 'preempt'. */
+/** Why a Run's search ended early. preempt: stopped for `evicted` (its Pass was turned off; recorded as today's
+ *  evictions); restart: engine config change (requeued unrecorded); drop: Round swap, Event removed or shutdown; reap:
+ *  its position is no longer queued at its Pass, or changed (nothing recorded). */
+type Stop = null | 'preempt' | 'restart' | 'drop' | 'reap';
+
+/** Both copies' results once both have ended. r null: the main copy's search rejected (it died). stop/evicted: as when
+ *  the main copy ended (a stop while only the multi copy searches cuts its Lines short, nothing else). */
+interface Outcome {
+  r: SearchResult | null;
+  mr: SearchResult | null;
+  stop: Stop;
+  evicted: Eviction | null;
+}
+
+/** A started Job, on its own two processes (multi null: it could not be launched), each on the Job's node budget. It
+ *  runs (this.run), or is paused (SIGSTOP) while its Job waits in the Queue, marked started (search-budgets ADR 0001). */
 interface Run {
   job: Job;
+  rs: RoundState;
   epoch: number;
   fen: string;
   budget: number; // the Job's node budget, on each copy
   engine: string; // the main copy's name
+  proc: { main: Engine; multi: Engine | null };
   main: Half;
   multi: Half | null;
-  startedAt: number;
-  stop: null | 'preempt' | 'restart' | 'drop';
+  startedAt: number; // now − time searched, as of the last resume (the Viewer's elapsed time)
+  activeMs: number; // time searched before the current slice
+  sliceStart: number | null; // null while paused
+  pauses: number;
+  mainDone: boolean;
+  stop: Stop;
   evicted: Eviction | null;
+  ending: boolean; // its processes are quit or killed on purpose: their exits are not crashes
+  detach: (() => void)[]; // removes this Run's listeners from its processes
+  settled: Promise<void>; // the Job is finished (recorded, requeued or dropped) and its processes told to go
+  yield: (() => void) | null; // ends the loop's wait for this Run: it was paused
 }
+
+const keyOf = (j: { boardId: string; ply: number }) => `${j.boardId}:${j.ply}`;
+/** The Job without its started mark: its processes are gone. */
+const fresh = (job: Job): Job => {
+  const j = { ...job };
+  delete j.started;
+  return j;
+};
 
 const play = (chess: Chess, uci: string) =>
   chess.move({ from: uci.slice(0, 2), to: uci.slice(2, 4), promotion: uci[4] });
@@ -68,17 +100,27 @@ const play = (chess: Chess, uci: string) =>
 /**
  * Drives the Current Round: every Board's moves are recorded from the source; Tracked boards get Jobs from the Queue,
  * run one at a time as `go nodes` searches (SoftNodes, a fresh `ucinewgame` and the Pass's Hash) on both copies at once,
- * each copy on its own budget. Each position is searched once per Pass (shared/passes.ts): Pass 0 first, Pass 1 in the
- * free time. The main copy decides the Job's outcome; the multi copy only adds Lines, and the Queue runs without it
- * while it is down. Deep analysis runs alongside on its own engine pair (DeepScheduler, src/deep.ts). Public methods
- * are serialised; the search loop and the source/engine handlers run outside that and stay synchronous apart from the
- * single `engine.search` await.
+ * each copy on its own budget. Each started Job has its own two processes: a Job that gives way to another is paused
+ * (SIGSTOP), not stopped, and resumed later with no work lost (search-budgets ADR 0001). Each position is searched once
+ * per Pass (shared/passes.ts): Pass 0 first, Pass 1 in the free time. The main copy decides the Job's outcome; the multi
+ * copy only adds Lines, and Jobs run without it while it cannot be launched. Deep analysis runs alongside on its own
+ * engine pair (DeepScheduler, src/deep.ts). Public methods are serialised; the search loop and the source/engine
+ * handlers run outside that and stay synchronous apart from the launch and search awaits.
  */
 export class Scheduler {
   private readonly queue = new Queue();
   private readonly feeds = new Map<string, Feed>();
   private readonly copies: Record<T.EngineRole, Copy> = { main: newCopy(), multi: newCopy() };
-  private run: Run | null = null;
+  private run: Run | null = null; // the running Job
+  private readonly started = new Map<string, Run>(); // every started Job (running and paused), by boardId:ply
+  private readonly quitting = new Set<Promise<void>>(); // finished Jobs' processes on their way out
+  private launching: Job | null = null; // out of the Queue, its processes being launched
+  /** A finished Job's process per copy, kept for the next Job (each search starts with `ucinewgame`); with its exit
+   *  listener's remover. */
+  private readonly spare: Record<T.EngineRole, { engine: Engine; detach: () => void } | null> = {
+    main: null,
+    multi: null,
+  };
   private loop: Promise<void> = Promise.resolve();
   private busy = false;
   private halting = false;
@@ -104,26 +146,35 @@ export class Scheduler {
     });
   }
 
-  /** The main copy. Null before the first Round, after stop() or after an exit. */
+  /** The running Job's main process. Null while no Job runs. */
   get engine(): Engine | null {
-    return this.copies.main.engine;
+    return this.run?.proc.main ?? null;
   }
 
-  /** The copies that are up. */
+  /** The running Job's processes. */
   get engines(): Engine[] {
-    return ROLES.flatMap((r) => this.copies[r].engine ?? []);
+    const r = this.run;
+    return r ? [r.proc.main, ...(r.proc.multi ? [r.proc.multi] : [])] : [];
   }
 
-  /** Jobs run only while the main copy is up. deep_*: the deep pair. */
+  /** The paused Jobs (copies), with the nodes their main copy has searched. */
+  get paused(): { job: Job; nodes: number | null; budget: number }[] {
+    return [...this.started.values()]
+      .filter((r) => r !== this.run)
+      .map((r) => ({ job: { ...r.job }, nodes: r.main.nodes, budget: r.budget }));
+  }
+
+  /** Up unless that copy's last process crashed (a relaunch backoff is pending) or could not be launched; Jobs run only
+   *  while the main copy is up. deep_*: the deep pair. */
   copyState(role: CopyRole): EngineState {
     if (role === 'deep_main' || role === 'deep_multi')
       return this.deepPool.copyState(role === 'deep_main' ? 'main' : 'multi');
     const c = this.copies[role];
     if (!this.wanted) return null;
-    return c.engine && !c.cancelRestart && !c.launchFailed ? 'up' : 'restarting';
+    return !c.cancelRestart && !c.launchFailed ? 'up' : 'restarting';
   }
 
-  /** Relaunches of that copy scheduled since process start. */
+  /** Crashes and failed launches of that copy since process start (each sets a relaunch backoff). */
   copyRestarts(role: CopyRole): number {
     if (role === 'deep_main' || role === 'deep_multi')
       return this.deepPool.copyRestarts(role === 'deep_main' ? 'main' : 'multi');
@@ -184,7 +235,7 @@ export class Scheduler {
       const rs = this.site.event(tourId);
       if (!rs) return;
       this.feeds.get(tourId)?.stop();
-      if (this.run?.job.tourId === tourId) await this.halt('drop');
+      await this.halt('drop', tourId);
       existing = (await this.site.release(tourId, r.id)) ?? existing;
       if (this.site.event(tourId) !== rs) return; // removed during the halt
       this.queue.removeEvent(tourId);
@@ -207,7 +258,7 @@ export class Scheduler {
     return this.serial(async () => {
       this.feeds.get(tourId)?.stop();
       this.feeds.delete(tourId);
-      if (this.run?.job.tourId === tourId) await this.halt('drop');
+      await this.halt('drop', tourId);
       this.queue.removeEvent(tourId);
       this.site.removeEvent(tourId);
       this.wanted = this.someWork;
@@ -266,29 +317,27 @@ export class Scheduler {
         this.enqueueTracked(rs);
       }
       if (!any) return;
-      this.wake();
       this.wanted = true;
-      for (const role of ROLES) await this.ensureEngine(role);
-      this.kick();
+      this.wake();
     });
   }
 
-  /** Save the config; if a Round is followed, restart both copies now (the running Job is requeued unrecorded); the deep
-   *  pair too. A failed launch rejects (the first error) and that copy keeps retrying with backoff. */
+  /** Save the config; if a Round is followed, kill every started Job's processes now (requeued unrecorded, from scratch)
+   *  and launch each copy once to check the config; the deep pair restarts too. A failed launch rejects (the first error)
+   *  and that copy retries with backoff. */
   setEngine(cfg: T.EngineConfig): Promise<void> {
     return this.serial(async () => {
       this.site.setEngine(cfg);
       await this.deepPool.setEngine();
       if (!this.wanted) return;
       await this.halt('restart');
-      await this.quitEngines();
       let failed: unknown = null;
       for (const role of ROLES) {
         const c = this.copies[role];
-        this.cancelPendingRestart(role); // after the halt: an exit during it scheduled one too
+        this.cancelPendingRestart(role);
         c.backoff = RESTART_MIN_MS;
         try {
-          await this.launchEngine(role);
+          await (await this.launchEngine(role)).quit();
           c.launchFailed = false;
         } catch (err) {
           c.launchFailed = true;
@@ -330,7 +379,7 @@ export class Scheduler {
     });
   }
 
-  /** Shutdown: drop the Job, stop every source, quit the engines (the deep pair's too), clear the Queue. */
+  /** Shutdown: kill every started Job's processes, stop every source, quit the deep pair, clear the Queue. */
   async stop(): Promise<void> {
     await this.deepPool.stop();
     return this.serial(async () => {
@@ -344,23 +393,22 @@ export class Scheduler {
     });
   }
 
-  /** Inside serial only: engines wanted from now; launch the copies that are down (a pending relaunch starts now). */
+  /** Inside serial only: engines wanted from now; a pending relaunch backoff ends now. */
   private async wantEngines(): Promise<void> {
     this.wanted = true;
     for (const role of ROLES) {
       this.cancelPendingRestart(role);
       this.copies[role].backoff = RESTART_MIN_MS;
-      if (!this.copies[role].engine) await this.ensureEngine(role);
     }
   }
 
-  /** Inside serial only, after halt() and with no Round wanted: no restarts pending, engines quit, no search. */
+  /** Inside serial only, after halt() and with no Round wanted: no restarts pending, no search. */
   private async idleEngines(): Promise<void> {
     for (const role of ROLES) {
       this.cancelPendingRestart(role);
       Object.assign(this.copies[role], { backoff: RESTART_MIN_MS, launchFailed: false });
     }
-    await this.quitEngines();
+    await this.quitSpares();
     this.site.setSearch(null, null);
   }
 
@@ -427,7 +475,7 @@ export class Scheduler {
     const latest = b.plies.length - 1;
     const passOf = (i: number) => this.nextPass(b.plies[i].eval, i);
     const pass = noLegalMoves(b) ? null : passOf(latest);
-    const running = this.run?.job; // already out of the Queue
+    const running = this.run?.job ?? this.launching; // already out of the Queue (a paused Job is in it)
     const runs = (i: number) => running?.boardId === b.id && running.ply === i;
     this.queue.setLatest(tourId, b.id, b.board, latest, this.now, pass === null, pass ?? 0);
     // Same latest ply (setLatest did nothing): it may have a Pass left that is not queued yet (the Passes changed).
@@ -447,17 +495,85 @@ export class Scheduler {
     return this.site.settings.passes?.findLastIndex((b) => b) ?? 0;
   }
 
-  /** After every Queue change: publish it, then evict the running Job if the Queue says so, or start the loop. */
+  /** After every Queue change: kill paused Runs it no longer wants, publish it, then pause the running Job if the Queue
+   *  says so (stop it when its Pass was turned off), or start the loop. */
   private wake(): void {
+    this.reap();
     this.publishQueue();
     const run = this.run;
     if (!run) return this.kick();
-    if (run.stop || !this.copies.main.engine) return;
+    if (run.stop) return;
     const why = this.queue.preempt(run.job, this.maxPass);
     if (!why) return;
-    run.stop = 'preempt';
-    run.evicted = why;
-    void this.stopEngines();
+    if (run.job.pass > this.maxPass) {
+      run.stop = 'preempt';
+      run.evicted = why;
+      void this.stopEngines(run);
+      return;
+    }
+    this.pause(run, why);
+  }
+
+  /** SIGSTOP the running Job's processes and put its Job back in the Queue, marked started. A Pass 0 Job leaves a
+   *  Provisional eval from its Lines so far, as a stopped one did. */
+  private pause(run: Run, why: Eviction): void {
+    const now = this.now;
+    run.proc.main.pause();
+    run.proc.multi?.pause();
+    run.activeMs += now - (run.sliceStart ?? now);
+    run.sliceStart = null;
+    run.pauses++;
+    this.run = null;
+    if (!this.queue.requeue({ ...run.job, started: true }, now))
+      void this.kill(run, 'reap'); // its ply is gone
+    else {
+      if (run.job.pass === 0) this.provisional(run);
+      pauses.inc({ reason: why });
+      const { boardId, ply } = run.job;
+      this.noteEviction(run.job, why, run.rs.board(boardId)?.plies[ply]?.eval?.depth ?? null, 'paused');
+    }
+    this.publishQueue();
+    run.yield?.();
+  }
+
+  /** A paused Pass 0 Job's Lines so far as a Provisional eval, unless the ply has a deeper one. */
+  private provisional(run: Run): void {
+    const { boardId, ply } = run.job;
+    if (run.mainDone || this.site.event(run.job.tourId) !== run.rs) return;
+    const e = evalOfLines(run.main.lines.filter(Boolean), run.multi?.lines.filter(Boolean));
+    if (!e) return;
+    const prev = run.rs.board(boardId)?.plies[ply]?.eval;
+    if (prev && prev.depth > e.depth) return;
+    run.rs.setEval(boardId, ply, { ...e, nodes: Math.min(run.main.nodes ?? 0, run.budget - 1) }, run.epoch);
+  }
+
+  /** Kill each paused Run whose Job is no longer queued at its Pass (a correction, an untrack, its Event or Pass gone),
+   *  or whose position changed (a correction bumped the epoch). */
+  private reap(): void {
+    for (const run of this.started.values()) {
+      if (run === this.run) continue;
+      const { boardId, ply, pass } = run.job;
+      const q = this.queue.get(boardId, ply);
+      if (
+        q?.started &&
+        q.pass === pass &&
+        this.site.event(run.job.tourId) === run.rs &&
+        run.rs.epoch(boardId) === run.epoch
+      )
+        continue;
+      void this.kill(run, 'reap');
+    }
+  }
+
+  /** End a Run's processes now (SIGKILL), on purpose; `stop` says what becomes of its Job (finish). A queued Job of it
+   *  starts from scratch next time. Resolves once they have exited. */
+  private kill(run: Run, stop: 'restart' | 'drop' | 'reap'): Promise<void> {
+    run.stop = stop;
+    run.ending = true;
+    const k = keyOf(run.job);
+    if (this.started.get(k) === run) this.started.delete(k);
+    this.queue.markStarted(run.job.boardId, run.job.ply, false);
+    return Promise.all([run.proc.main.kill(), run.proc.multi?.kill()]).then(() => {});
   }
 
   private publishQueue(): void {
@@ -469,20 +585,32 @@ export class Scheduler {
     });
   }
 
+  private get canRun(): boolean {
+    return !this.halting && this.wanted && !this.copies.main.cancelRestart && this.site.settings.passes !== null;
+  }
+
   private kick(): void {
-    if (this.busy || this.halting || !this.copies.main.engine || this.site.settings.passes === null) return;
+    if (this.busy || !this.canRun) return;
     this.busy = true;
     this.loop = this.work();
   }
 
   private async work(): Promise<void> {
     try {
-      for (;;) {
-        const engine = this.copies.main.engine;
-        if (this.halting || !engine || this.site.settings.passes === null) return;
+      while (this.canRun) {
         const job = this.queue.next(this.maxPass);
         if (!job) return;
-        await this.runJob(engine, this.copies.multi.engine, job);
+        const rs = this.site.event(job.tourId);
+        if (!rs) {
+          jobs.inc({ tier: job.tier, pass: String(job.pass), outcome: 'dropped' });
+          continue;
+        }
+        // A paused Job resumes (its tier may have changed meanwhile); any other starts on its own processes.
+        let run = this.started.get(keyOf(job)) ?? null;
+        if (run) run.job = fresh(job);
+        else run = await this.startRun(fresh(job), rs);
+        if (!run) continue;
+        await this.resumeRun(run);
         this.site.setSearch(null, null);
       }
     } catch (err) {
@@ -493,130 +621,189 @@ export class Scheduler {
     }
   }
 
-  /** Search the Job's position (`moves`) on both copies, each on the Job's Pass budget, as the Run in this.run until
-   *  both end. r null: the main copy's search rejected (the engine died). ended/evicted: as decided when the main copy
-   *  ended (an eviction while only the multi copy searches cuts its Lines short, nothing else), unless a halt (drop,
-   *  restart) came while the multi copy finished. */
-  private async search(
-    engine: Engine,
-    multi: Engine | null,
-    job: Job,
-    moves: string[],
-    epoch: number,
-  ): Promise<{
-    run: Run;
-    r: SearchResult | null;
-    mr: SearchResult | null;
-    ended: Run['stop'];
-    evicted: Eviction | null;
-  }> {
+  /** Launch both copies for the Job and start their searches (position `moves`, the Pass's budget and Hash after a
+   *  `ucinewgame`), as a started Run, not running yet. null: the main copy could not be launched (the Job is requeued
+   *  unrecorded and the main copy backs off), or a halt came meanwhile (requeued). */
+  private async startRun(job: Job, rs: RoundState): Promise<Run | null> {
+    this.launching = job;
+    let main: Engine | null;
+    let multi: Engine | null;
+    try {
+      [main, multi] = await Promise.all([
+        this.launchCopy('main'),
+        this.copies.multi.cancelRestart ? null : this.launchCopy('multi'),
+      ]);
+    } finally {
+      this.launching = null;
+    }
+    if (!main || this.halting || this.site.event(job.tourId) !== rs) {
+      this.queue.requeue(job, this.now);
+      await Promise.all([main?.quit(), multi?.quit()]);
+      return null;
+    }
+    const moves = rs
+      .board(job.boardId)!
+      .plies.slice(1, job.ply + 1)
+      .map((p) => p.move!.uci);
     const chess = new Chess();
     for (const m of moves) play(chess, m);
     const budget = this.passNodes[job.pass]!;
     const run: Run = {
       job,
-      epoch,
+      rs,
+      epoch: rs.epoch(job.boardId),
       fen: chess.fen(),
       budget,
-      engine: engine.name,
+      engine: main.name,
+      proc: { main, multi },
       main: { lines: [], nps: null, nodes: null },
       multi: multi && { lines: [], nps: null, nodes: null },
       startedAt: this.now,
+      activeMs: 0,
+      sliceStart: null,
+      pauses: 0,
+      mainDone: false,
       stop: null,
       evicted: null,
+      ending: false,
+      detach: [],
+      settled: Promise.resolve(),
+      yield: null,
     };
-    this.run = run;
-    this.publishQueue(); // after `run` is set: a Job is never in neither place
-    this.publishSearch(run);
+    for (const role of ROLES) {
+      const e = run.proc[role];
+      if (!e) continue;
+      const info = (i: UciInfo) => this.onInfo(run, role, i);
+      const exit = (code: number | null, signal: NodeJS.Signals | null) => this.onExit(run, role, code, signal);
+      e.on('info', info);
+      e.on('exit', exit);
+      run.detach.push(() => e.off('info', info).off('exit', exit));
+    }
     const limit = { nodes: budget };
     const opts = { hashMb: PASS_HASH_MB[job.pass], newGame: true };
-    // The multi copy's failure is not the Job's: its exit handler restarts it, and the Job keeps the main copy's eval.
+    // The multi copy's failure is not the Job's: it backs off, and the Job keeps the main copy's eval.
     const other = multi?.search(moves, limit, opts).catch(() => null) ?? Promise.resolve(null);
-    let r: SearchResult;
-    try {
-      r = await engine.search(moves, limit, opts);
-    } catch {
-      const ended = run.stop; // decided when the main copy ended: not by a stop sent while waiting for the multi copy
-      await (void multi?.stop().catch(() => {}), other); // the Job is over: so is the multi copy's search
-      this.run = null;
-      return { run, r: null, mr: null, ended, evicted: run.evicted };
-    }
-    const { stop, evicted } = run; // as for a crash: the Job's outcome is the main copy's
-    const mr = await other; // on its own budget
-    const ended = run.stop === 'drop' || run.stop === 'restart' ? run.stop : stop;
-    this.run = null;
-    this.copies.main.backoff = RESTART_MIN_MS;
-    if (mr) this.copies.multi.backoff = RESTART_MIN_MS;
-    return { run, r, mr, ended, evicted: ended === stop ? evicted : null };
+    const done: Promise<Outcome> = main.search(moves, limit, opts).then(
+      async (r) => {
+        run.mainDone = true;
+        const { stop, evicted } = run; // the Job's outcome is the main copy's
+        return { r, mr: await other, stop, evicted };
+      },
+      async () => {
+        const { stop, evicted } = run;
+        run.ending = true; // the Job is over: so is the multi copy's search
+        void multi?.kill();
+        await other;
+        return { r: null, mr: null, stop, evicted };
+      },
+    );
+    run.settled = done.then((o) => this.finish(run, o)).catch((err) => console.error('scheduler:', err));
+    this.started.set(keyOf(job), run);
+    return run;
   }
 
-  private async runJob(engine: Engine, multi: Engine | null, job: Job): Promise<void> {
-    const { boardId, ply } = job;
-    const rs = this.site.event(job.tourId);
-    const labels = { tier: job.tier, pass: String(job.pass) };
-    if (!rs) return void jobs.inc({ ...labels, outcome: 'dropped' });
-    const moves = rs
-      .board(boardId)!
-      .plies.slice(1, ply + 1)
-      .map((p) => p.move!.uci);
-    const { run, r, mr, ended, evicted } = await this.search(engine, multi, job, moves, rs.epoch(boardId));
-    // The Event may have been removed meanwhile: then nothing of this Job is recorded or requeued.
-    const stop = this.site.event(job.tourId) === rs ? ended : 'drop';
-    if (!r) {
-      // The search rejected: the engine died. A Job we quit the engine under (restart) is not its crash.
-      if (stop === 'restart') {
-        this.queue.requeue(job, this.now);
-        jobs.inc({ ...labels, outcome: 'interrupted' });
-      } else if (stop === 'drop') jobs.inc({ ...labels, outcome: 'dropped' });
-      else {
-        const crash = this.queue.crashed(job, this.now);
-        if (crash === 'dead') this.persistDead();
-        jobs.inc({
-          ...labels,
-          outcome: { requeued: 'crashed', dead: 'dead_lettered', dropped: 'dropped' }[crash],
-        });
+  /** Run (or resume) it until it finishes or is paused. */
+  private resumeRun(run: Run): Promise<void> {
+    const now = this.now;
+    run.sliceStart = now;
+    run.startedAt = now - run.activeMs;
+    this.run = run;
+    run.proc.main.resume();
+    run.proc.multi?.resume();
+    const paused = new Promise<void>((resolve) => (run.yield = resolve));
+    this.publishQueue(); // after `run` is set: a Job is never in neither place
+    this.publishSearch(run);
+    this.wake(); // it may have to give way already (its Board moved on while it was launched)
+    return Promise.race([run.settled.then(() => {}), paused]);
+  }
+
+  /** Both copies ended (budget, crash, stop or kill), running or paused: record the Job, requeue it for its next Pass,
+   *  count its crash, or drop it, by `run.stop` and the Outcome. Its processes are told to quit. */
+  private finish(run: Run, o: Outcome): void {
+    const k = keyOf(run.job);
+    if (this.started.get(k) === run) this.started.delete(k);
+    const wasPaused = this.run !== run;
+    if (!wasPaused) {
+      this.run = null;
+      run.activeMs += this.now - (run.sliceStart ?? this.now);
+      run.sliceStart = null;
+    }
+    run.yield = null;
+    for (const d of run.detach) d();
+    if (!run.ending) {
+      run.ending = true;
+      for (const role of ROLES) {
+        const e = run.proc[role];
+        if (e) this.keepSpare(role, e);
       }
-      this.publishQueue();
+    }
+    const { job } = run;
+    const labels = { tier: job.tier, pass: String(job.pass) };
+    if (run.stop === 'drop' || run.stop === 'reap') return void jobs.inc({ ...labels, outcome: 'dropped' });
+    if (run.stop === 'restart') {
+      if (!wasPaused) this.queue.requeue(job, this.now); // a paused one is still queued
+      jobs.inc({ ...labels, outcome: 'interrupted' });
+      return this.publishQueue();
+    }
+    if (wasPaused) this.queue.take(job.boardId, job.ply); // it finished while paused: its queued entry is done
+    this.record(run, o);
+    this.publishQueue();
+    if (wasPaused) this.kick();
+  }
+
+  /** The Job's search ended by itself (budget, crash) or was stopped because its Pass was turned off. */
+  private record(run: Run, { r, mr, stop, evicted }: Outcome): void {
+    const { job, rs } = run;
+    const { boardId, ply } = job;
+    const labels = { tier: job.tier, pass: String(job.pass) };
+    // The Event may have been removed meanwhile: then nothing of this Job is recorded or requeued.
+    if (this.site.event(job.tourId) !== rs) return void jobs.inc({ ...labels, outcome: 'dropped' });
+    if (!r) {
+      // The search rejected: the engine died.
+      const crash = this.queue.crashed(job, this.now);
+      if (crash === 'dead') this.persistDead();
+      jobs.inc({
+        ...labels,
+        outcome: { requeued: 'crashed', dead: 'dead_lettered', dropped: 'dropped' }[crash],
+      });
       return;
     }
-    if (stop === 'drop') return void jobs.inc({ ...labels, outcome: 'dropped' });
+    this.copies.main.backoff = RESTART_MIN_MS;
+    if (mr) this.copies.multi.backoff = RESTART_MIN_MS;
     let recorded = false;
-    if (stop === 'restart') jobs.inc({ ...labels, outcome: 'interrupted' });
-    else {
-      if (evicted) evictions.inc({ reason: evicted }); // not before: a halt may override the stop
-      const elapsed = this.now - run.startedAt;
-      const kind: T.EvalKind = stop ? 'provisional' : 'complete';
-      const e = toEval(r, ply, run.fen, kind, mr);
-      const prev = rs.board(boardId)?.plies[ply]?.eval;
-      // An interrupted deepening Job (Pass ≥ 1) is kept, as Complete, only if it got deeper than the eval it replaces.
-      const kept = !!e && !!stop && job.pass > 0 && (!prev || e.depth > prev.depth);
-      const reached = prev?.kind === 'complete' ? nodesOf(prev) : 0; // a kept one never lowers the Pass reached
-      // A Complete search reached its Pass (its budget), even if it ended early (mate, a terminal position): else it
-      // would be queued again for the same Pass. A stopped one did not, even if it searched past its budget.
-      const searched = Math.min(r.info?.nodes ?? 0, run.budget - 1);
-      const record: (T.Eval & { nodes: number }) | null =
-        e && (!stop || job.pass === 0 || kept)
-          ? {
-              ...e,
-              kind: kept ? 'complete' : kind,
-              nodes: kept ? Math.max(searched, reached) : stop ? searched : run.budget,
-            }
-          : null;
-      jobs.inc({ ...labels, outcome: record ? 'recorded' : e ? 'discarded' : 'empty' });
-      if (record) {
-        recorded = true;
-        this.recordJob(job, elapsed, kind, record, run);
-        // A short eviction (stale) must not replace a deeper Provisional eval of the same ply; a Complete eval never
-        // replaces one that searched further, unless it is a kept deepening search.
-        const replaces =
-          !prev ||
-          (record.kind === 'complete'
-            ? kept || prev.kind !== 'complete' || nodesOf(prev) <= record.nodes
-            : prev.depth <= record.depth);
-        if (replaces) rs.setEval(boardId, ply, record, run.epoch);
-      }
-      if (evicted) this.noteEviction(job, evicted, rs.board(boardId)?.plies[ply]?.eval?.depth ?? null); // what it kept
+    if (evicted) evictions.inc({ reason: evicted });
+    const elapsed = run.activeMs;
+    const kind: T.EvalKind = stop ? 'provisional' : 'complete';
+    const e = toEval(r, ply, run.fen, kind, mr);
+    const prev = rs.board(boardId)?.plies[ply]?.eval;
+    // An interrupted deepening Job (Pass ≥ 1) is kept, as Complete, only if it got deeper than the eval it replaces.
+    const kept = !!e && !!stop && job.pass > 0 && (!prev || e.depth > prev.depth);
+    const reached = prev?.kind === 'complete' ? nodesOf(prev) : 0; // a kept one never lowers the Pass reached
+    // A Complete search reached its Pass (its budget), even if it ended early (mate, a terminal position): else it
+    // would be queued again for the same Pass. A stopped one did not, even if it searched past its budget.
+    const searched = Math.min(r.info?.nodes ?? 0, run.budget - 1);
+    const record: (T.Eval & { nodes: number }) | null =
+      e && (!stop || job.pass === 0 || kept)
+        ? {
+            ...e,
+            kind: kept ? 'complete' : kind,
+            nodes: kept ? Math.max(searched, reached) : stop ? searched : run.budget,
+          }
+        : null;
+    jobs.inc({ ...labels, outcome: record ? 'recorded' : e ? 'discarded' : 'empty' });
+    if (record) {
+      recorded = true;
+      this.recordJob(job, elapsed, kind, record, run);
+      // A short stopped search must not replace a deeper Provisional eval of the same ply; a Complete eval never
+      // replaces one that searched further, unless it is a kept deepening search.
+      const replaces =
+        !prev ||
+        (record.kind === 'complete'
+          ? kept || prev.kind !== 'complete' || nodesOf(prev) <= record.nodes
+          : prev.depth <= record.depth);
+      if (replaces) rs.setEval(boardId, ply, record, run.epoch);
     }
+    if (evicted) this.noteEviction(job, evicted, rs.board(boardId)?.plies[ply]?.eval?.depth ?? null, 'dropped');
     // Stopped, a correction bumped the epoch (eval refused), or done at this Pass: queue the ply's next Pass, if any and
     // if the ply still exists (an empty search is not searched again).
     if (stop || run.epoch !== rs.epoch(boardId) || recorded) {
@@ -630,13 +817,14 @@ export class Scheduler {
     return this.site.events.some((rs) => rs.round);
   }
 
-  private noteEviction(job: Job, reason: Eviction, depth: number | null): void {
+  private noteEviction(job: Job, reason: Eviction, depth: number | null, action: EvictedJob['action']): void {
     this.evicted.unshift({
       tourId: job.tourId,
       boardId: job.boardId,
       board: job.board,
       ply: job.ply,
       reason,
+      action,
       depth,
       at: this.now,
     });
@@ -651,7 +839,7 @@ export class Scheduler {
     jobDepth.observe({ ...labels, role: 'main' }, e.depth);
     if (e.multi) jobDepth.observe({ ...labels, role: 'multi' }, e.multi.depth);
     for (const role of ROLES) {
-      const nps = run[role]?.nps ?? null;
+      const nps = this.npsOf(run, role);
       if (nps !== null) jobNps.observe({ ...labels, role }, nps);
     }
     this.samples.push({ ms, depth: e.depth, kind, pass: job.pass });
@@ -663,16 +851,33 @@ export class Scheduler {
     }
   }
 
-  private onInfo(role: T.EngineRole, info: UciInfo): void {
-    const run = this.run;
-    const half = run?.[role];
-    if (!run || !half || run.stop || !info.score || info.score.bound) return;
+  /** A line of that Run's process (also one still in the pipe when it was paused). */
+  private onInfo(run: Run, role: T.EngineRole, info: UciInfo): void {
+    const half = run[role];
+    if (!half || run.stop || !info.score || info.score.bound) return;
     const line = toLine(info, run.job.ply, run.fen);
     if (!line) return;
     half.lines[info.multipv - 1] = line;
     half.nps = info.nps ?? half.nps;
     if (info.multipv === 1) half.nodes = info.nodes ?? half.nodes;
-    this.publishSearch(run);
+    if (run === this.run) this.publishSearch(run);
+  }
+
+  /** A process of that Run exited: a crash unless the Run ends it on purpose. The copy backs off before its next launch;
+   *  the Run's search rejects, and finish() counts the Job's crash. */
+  private onExit(run: Run, role: T.EngineRole, code: number | null, signal: NodeJS.Signals | null): void {
+    if (run.ending) return;
+    console.error(`scheduler: ${role} engine exited (${code ?? signal})`);
+    this.scheduleRestart(role);
+    this.publishQueue();
+  }
+
+  /** The engine's nps counts wall time, so a Run that was paused uses its nodes over the time it searched. */
+  private npsOf(run: Run, role: T.EngineRole): number | null {
+    const h = run[role];
+    if (!h || !run.pauses) return h?.nps ?? null;
+    const ms = run.activeMs + (run.sliceStart === null ? 0 : this.now - run.sliceStart);
+    return h.nodes !== null && ms > 0 ? Math.round((h.nodes / ms) * 1000) : h.nps;
   }
 
   private publishSearch(run: Run): void {
@@ -685,9 +890,9 @@ export class Scheduler {
         ply,
         engine: run.engine,
         depth: lines[0]?.depth ?? 0,
-        nps: run.main.nps,
+        nps: this.npsOf(run, 'main'),
         lines,
-        multi: others ? { depth: others[0]?.depth ?? 0, nps: run.multi!.nps, lines: others } : null,
+        multi: others ? { depth: others[0]?.depth ?? 0, nps: this.npsOf(run, 'multi'), lines: others } : null,
         startedAt: run.startedAt,
         tier,
         pass,
@@ -704,7 +909,8 @@ export class Scheduler {
     c.cancelRestart = null;
   }
 
-  /** Relaunch that copy after its backoff (doubling up to RESTART_MAX_MS); one pending per copy. */
+  /** That copy waits out its backoff (doubling up to RESTART_MAX_MS) before its next launch; one pending per copy. While
+   *  the main copy waits, no Job runs; while the multi copy waits, Jobs run without it. */
   private scheduleRestart(role: T.EngineRole): void {
     const c = this.copies[role];
     if (!this.wanted || c.cancelRestart) return;
@@ -714,27 +920,62 @@ export class Scheduler {
     c.cancelRestart = (this.opts.after ?? timeout)(delay, () => {
       c.cancelRestart = null;
       void this.serial(async () => {
-        if (!this.wanted || c.engine) return;
-        await this.ensureEngine(role);
-        if (c.engine) this.wake();
+        if (this.wanted) this.wake();
       });
     });
   }
 
-  /** Launch; on failure remember it and retry with backoff. Never throws. */
-  private async ensureEngine(role: T.EngineRole): Promise<void> {
+  /** A finished Job's process becomes that copy's spare, unless it has one (or no Job is wanted): then it quits. */
+  private keepSpare(role: T.EngineRole, e: Engine): void {
+    if (this.spare[role] || !this.wanted || this.halting || e.exited) {
+      const q = e.quit();
+      this.quitting.add(q);
+      void q.finally(() => this.quitting.delete(q));
+      return;
+    }
+    const exit = (code: number | null, signal: NodeJS.Signals | null) => {
+      if (this.spare[role]?.engine !== e) return;
+      this.spare[role] = null;
+      console.error(`scheduler: ${role} engine exited while idle (${code ?? signal})`);
+      this.scheduleRestart(role);
+      this.publishQueue();
+    };
+    e.on('exit', exit);
+    this.spare[role] = { engine: e, detach: () => e.off('exit', exit) };
+  }
+
+  /** Quit both spares (config change, no Round wanted, shutdown); resolves once they have exited. */
+  private async quitSpares(): Promise<void> {
+    const quits = ROLES.map((role) => {
+      const s = this.spare[role];
+      this.spare[role] = null;
+      s?.detach();
+      return s?.engine.quit();
+    });
+    await Promise.all(quits);
+  }
+
+  /** That copy's spare, else a new process for a Job; on failure remember it and back off. Never throws. */
+  private async launchCopy(role: T.EngineRole): Promise<Engine | null> {
     const c = this.copies[role];
+    const spare = this.spare[role];
+    this.spare[role] = null;
+    spare?.detach();
+    if (spare && !spare.engine.exited) return spare.engine;
     try {
-      await this.launchEngine(role);
+      const e = await this.launchEngine(role);
       c.launchFailed = false;
+      return e;
     } catch (err) {
       console.error(`scheduler: ${role} engine launch failed:`, err);
       c.launchFailed = true;
       this.scheduleRestart(role);
+      return null;
     }
   }
 
-  private async launchEngine(role: T.EngineRole): Promise<void> {
+  /** A new process of that copy: launched, options set, ready. */
+  private async launchEngine(role: T.EngineRole): Promise<Engine> {
     const cfg = this.site.settings.engine ?? this.opts.defaultEngine;
     let started: Engine | undefined;
     try {
@@ -745,38 +986,24 @@ export class Scheduler {
       void started?.quit();
       throw err;
     }
-    const engine = started;
-    const c = this.copies[role];
-    engine.on('info', (info) => this.onInfo(role, info));
-    engine.on('exit', (code, signal) => {
-      if (c.engine !== engine) return;
-      console.error(`scheduler: ${role} engine exited (${code ?? signal})`);
-      c.engine = null;
-      this.publishQueue();
-      this.scheduleRestart(role);
-    });
-    c.engine = engine;
+    return started;
   }
 
-  /** Tell both copies to stop searching; resolves once each has. */
-  private async stopEngines(): Promise<void> {
-    await Promise.all(this.engines.map((e) => e.stop().catch(() => {})));
+  /** Tell the Run's copies to stop searching; resolves once each has. */
+  private async stopEngines(run: Run): Promise<void> {
+    await Promise.all([run.proc.main, run.proc.multi].map((e) => e?.stop().catch(() => {})));
   }
 
-  /** Inside serial only, after halt(). */
-  private async quitEngines(): Promise<void> {
-    const old = this.engines;
-    for (const role of ROLES) this.copies[role].engine = null;
-    await Promise.all(old.map((e) => e.quit()));
-  }
-
-  /** Inside serial only. Stop the running Job (recorded per `how`) and wait for the loop to end. */
-  private async halt(how: 'drop' | 'restart'): Promise<void> {
-    this.halting = true;
-    if (this.run && this.copies.main.engine) {
-      this.run.stop = how;
-      await this.stopEngines();
-    }
+  /** Inside serial only. Kill the started Jobs (every one, or that Event's; each handled per `how`) and wait for them;
+   *  when the running one is among them, also wait for the loop to end. */
+  private async halt(how: 'drop' | 'restart', tourId?: string): Promise<void> {
+    const mine = (j: Job | null | undefined) => !!j && (tourId === undefined || j.tourId === tourId);
+    const runs = [...this.started.values()].filter((r) => mine(r.job));
+    this.halting = tourId === undefined || mine(this.run?.job) || mine(this.launching);
+    const gone = runs.map((r) => this.kill(r, how));
+    if (tourId === undefined) gone.push(this.quitSpares(), ...this.quitting);
+    await Promise.all([...gone, ...runs.map((r) => r.settled)]);
+    if (!this.halting) return;
     await this.loop;
     this.halting = false;
   }

@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -15,7 +15,7 @@ import { MAX_CRASHES } from '../shared/queue.js';
 import { RESTART_MIN_MS, Scheduler } from '../src/scheduler.js';
 import { val } from './helpers/metric.js';
 import { ReplaySource } from './helpers/replay-source.js';
-import { evictions, jobDepth, jobDuration, jobNps, jobs } from '../src/metrics.js';
+import { evictions, jobDepth, jobDuration, jobNps, jobs, pauses } from '../src/metrics.js';
 import { engineConfig } from '../shared/engine-config.js';
 
 /** kibitzer_jobs_total for `outcome`, summed over both tiers. */
@@ -158,7 +158,13 @@ const startBoth = async () => {
   await sched.startRound('T2', roundInfo('S1', ['b1', 'b2'], 'T2'), null);
 };
 /** The main copy's UCI log (multi: the multi copy's). */
-const readLog = (file = logFile) => readFileSync(file, 'utf8').trim().split('\n');
+/** [] before any process of that copy was launched. */
+const readLog = (file = logFile) => (existsSync(file) ? readFileSync(file, 'utf8').trim().split('\n') : []);
+/** That copy's spare process: a finished Job's, kept for the next one. */
+const spare = (role: T.EngineRole = 'main') =>
+  (sched as unknown as { spare: Record<T.EngineRole, { engine: Engine } | null> }).spare[role]?.engine ?? null;
+/** The search's Lines have arrived (the copy is past its ucinewgame). */
+const hasLines = () => (site.snapshot().search?.lines.length ?? 0) > 0;
 const positions = () => readLog().filter((l) => l.startsWith('position '));
 const count = (cmd: string) => readLog().filter((l) => l === cmd || l.startsWith(cmd + ' ')).length;
 /** End the running search on both copies, as if both budgets were done. */
@@ -291,34 +297,41 @@ describe('Scheduler', () => {
     expect(positions()[before + 1]).toBe(`position startpos moves ${E4.join(' ')}`);
   });
 
-  it('pre-empts a backfill Job for a new current one', async () => {
+  it('pauses a backfill Job for a new current one, then resumes the same search', async () => {
     setup({ topN: 1 });
     await sched.startRound('T1', roundInfo('R1', ['g1']), null);
     src.push(upd('g1', E4.slice(0, 2)));
     await until(() => searching('g1', 2));
     await sched.setPasses(on(one(5000))); // applies to the next Job: the ply 1 backfill
-    await until(() => searching('g1', 1));
+    await until(() => searching('g1', 1) && hasLines());
     await sched.setPasses(on(one(15)));
     src.push(upd('g1', E4));
-    await until(() => evalOf('g1', 1)?.kind === 'provisional');
+    await until(() => evalOf('g1', 1)?.kind === 'provisional'); // its Lines so far, at the pause
+    await until(() => complete('g1', 3));
+    await until(() => searching('g1', 1)); // resumed: started Jobs first
+    expect(sched.evictions.find((v) => v.ply === 1)).toMatchObject({ reason: 'backfill', action: 'paused' });
+    expect(readLog()).not.toContain('stop');
+    await stopBoth(); // as if its 5000 ms budget were done
     await until(() => complete('g1', 1));
-    expect(readLog()).toContain('stop');
-    expect(complete('g1', 3)).toBe(true);
+    expect(positions().filter((p) => p === `position startpos moves ${E4[0]}`)).toHaveLength(1); // one search
   });
 
-  it('evicts a live Job at once when its Board moves, and searches the old position again in full', async () => {
+  it('pauses a live Job at once when its Board moves, with a Provisional eval, and finishes it later', async () => {
     setup({ topN: 1, passesMs: [5000, null] });
     await sched.startRound('T1', roundInfo('R1', ['g1']), null);
     src.push(upd('g1', E4.slice(0, 1)));
-    await until(() => searching('g1', 1));
-    const stale0 = await val(evictions, { reason: 'stale' });
+    await until(() => searching('g1', 1) && hasLines());
+    const [stale0, lost0] = [await val(pauses, { reason: 'stale' }), await val(evictions, { reason: 'stale' })];
     src.push(upd('g1', E4.slice(0, 2)));
     await until(() => searching('g1', 2));
     expect(evalOf('g1', 1)?.kind).toBe('provisional');
-    expect((await val(evictions, { reason: 'stale' })) - stale0).toBe(1);
-    await sched.setPasses(on(one(15)));
-    await stopBoth(); // cut short the ply 2 search, started at 5000 ms
-    await until(() => complete('g1', 1) && complete('g1', 2));
+    expect((await val(pauses, { reason: 'stale' })) - stale0).toBe(1);
+    expect((await val(evictions, { reason: 'stale' })) - lost0).toBe(0);
+    await stopBoth(); // as if the ply 2 search's budget were done
+    await until(() => complete('g1', 2) && searching('g1', 1)); // resumed in backfill
+    await stopBoth();
+    await until(() => complete('g1', 1));
+    expect(positions().filter((p) => p === 'position startpos moves e2e4')).toHaveLength(1); // never searched again
   });
 
   it('lets a live Job run its budget while another live position waits', async () => {
@@ -379,12 +392,11 @@ describe('Scheduler', () => {
       expect(go).toContain('go nodes 5000');
       expect(go).toContain('go nodes 10000');
       expect(log.filter((l) => l === 'ucinewgame')).toHaveLength(go.length);
-      // each go right after ucinewgame + isready; Hash sent only when the Pass's differs from the last
-      log.forEach((l, i) => l.startsWith('go ') && expect(log.slice(i - 2, i)).toEqual(['ucinewgame', 'isready']));
+      // (each go right after ucinewgame + isready is the Engine's, tested there: here several processes share the log)
       const hashes = log.filter((l) => l.startsWith('setoption name Hash')).map((l) => Number(l.split(' ').at(-1)));
       expect(hashes[0]).toBe(8);
       expect(hashes).toContain(64);
-      expect(hashes.every((h, i) => i === 0 || h !== hashes[i - 1])).toBe(true);
+      expect(hashes.every((h) => h === 8 || h === 64)).toBe(true);
     }
   });
 
@@ -421,7 +433,7 @@ describe('Scheduler', () => {
     expect(sched.copyRestarts('main')).toBe(0);
   });
 
-  it('fixes the Job outcome when the main copy ends: an eviction meanwhile only cuts the Lines short', async () => {
+  it('fixes the Job outcome when the main copy ends: a pause meanwhile only delays the Lines', async () => {
     let release!: () => void;
     const gate = new Promise<void>((r) => (release = r));
     let mainDone = false;
@@ -442,10 +454,12 @@ describe('Scheduler', () => {
     });
     await sched.startRound('T1', roundInfo('R1', ['g1']), null);
     await poll(() => mainDone); // the Scheduler has the main copy's result for the start position
-    src.push(upd('g1', ['e2e4'])); // its Board moved on: would have evicted the Job as stale
-    release();
+    src.push(upd('g1', ['e2e4'])); // its Board moved on: the multi copy is paused
+    await until(() => sched.evictions.length === 1);
+    expect(sched.evictions[0]).toMatchObject({ ply: 0, reason: 'stale', action: 'paused' });
+    release(); // its result lands while it is paused
     await until(() => complete('g1', 0));
-    expect(sched.evictions).toEqual([]);
+    expect(evalOf('g1', 0)!.multi!.lines).toHaveLength(3);
   });
 
   it('runs Jobs on the main copy alone while the multi copy is down', async () => {
@@ -549,7 +563,7 @@ describe('Scheduler', () => {
     expect(old.stopped).toBe(true);
     expect(sourceIds).toEqual(['R1', 'R2']);
     expect(state.round!.roundId).toBe('R2');
-    const ids = [...queueView().current.map((j) => j.boardId), sched.running?.boardId];
+    const ids = [...queueView().current.map((j) => j.boardId), sched.running?.boardId].filter((id) => id !== undefined);
     expect(ids.every((id) => id === 'h1' || id === 'h2')).toBe(true);
   });
 
@@ -861,18 +875,22 @@ describe('Scheduler', () => {
       expect(sched.evictions[0]).toMatchObject({ tourId: 'T1', boardId: 'a1', ply: 0, reason: 'backfill' }); // newest first
     });
 
-    it('the last Event removed quits both engines; a new Round launches them again', async () => {
-      setup2({ topN: 1, jobTimeMs: null });
+    it('the last Event removed idles both copies and quits their spares; a new Round wants them again', async () => {
+      setup2({ topN: 1 });
       await startBoth();
-      expect(sched.copyState('main')).toBe('up');
+      await until(() => complete('a1', 0) && state2.board('b1')!.plies[0].eval?.kind === 'complete');
+      await poll(() => spare('main') !== null && spare('multi') !== null);
+      const spares = [spare('main')!, spare('multi')!];
       await sched.removeEvent('T1');
-      expect([sched.copyState('main'), sched.copyState('multi'), sched.engines.length]).toEqual(['up', 'up', 2]);
+      expect([sched.copyState('main'), sched.copyState('multi')]).toEqual(['up', 'up']);
       await sched.removeEvent('T2');
       expect([sched.copyState('main'), sched.copyState('multi'), sched.engines.length]).toEqual([null, null, 0]);
+      await poll(() => spares.every((e) => e.exited));
+      expect([spare('main'), spare('multi')]).toEqual([null, null]);
       expect(site.snapshot().search).toBeNull();
       site.addEvent(EVENT_T1, 1);
       await sched.startRound('T1', roundInfo('R3', ['a1']), null);
-      expect([sched.copyState('main'), sched.copyState('multi'), sched.engines.length]).toEqual(['up', 'up', 2]);
+      expect([sched.copyState('main'), sched.copyState('multi')]).toEqual(['up', 'up']);
     });
 
     it('Dead-letter entries persist to their own Event', async () => {
@@ -950,9 +968,11 @@ describe('Scheduler', () => {
     });
 
     it('the last Event removed while a restart is pending launches nothing', async () => {
-      setup({ jobTimeMs: null, manual: true });
+      setup({ topN: 1, manual: true });
       await sched.startRound('T1', roundInfo('R1', ['g1']), null);
-      await sched.engine!.quit();
+      await until(() => complete('g1', 0));
+      await poll(() => spare() !== null);
+      await spare()!.quit(); // the idle spare exits
       await poll(() => fire.length === 1);
       await sched.removeEvent('T1');
       fire[0]();
@@ -1022,43 +1042,155 @@ describe('Scheduler', () => {
     });
   });
 
-  describe('engine exit with no running Job', () => {
-    it('restarts without counting a crash', async () => {
-      setup({ topN: 1, jobTimeMs: null, engineArgs: ['--crash-on', 'e2e4'] });
+  describe('spare exit (no running Job)', () => {
+    /** Run the start position's Job, so each copy keeps a spare; then that spare exits. */
+    const spareExits = async () => {
       await sched.startRound('T1', roundInfo('R1', ['g1']), null);
-      await sched.engine!.quit();
-      await poll(() => sched.copyState('main') === 'up' && count('uci') === 2);
+      await until(() => complete('g1', 0));
+      await poll(() => spare() !== null);
+      await spare()!.quit();
+    };
+
+    it('backs off without counting a crash', async () => {
+      setup({ topN: 1, engineArgs: ['--crash-on', 'e2e4'] });
+      await spareExits();
+      await poll(() => sched.copyState('main') === 'up' && delays.length === 1);
       expect(delays).toEqual([1000]);
+      expect(sched.copyRestarts('main')).toBe(1);
       expect(state.dead).toEqual([]);
       src.push(upd('g1', E4.slice(0, 1)));
-      await sched.setPasses(on(one(15)));
       await until(() => state.dead.length === 1);
       expect(positions().filter((p) => p === 'position startpos moves e2e4')).toHaveLength(MAX_CRASHES);
     });
 
-    it('is not relaunched twice when a config change got there first', async () => {
-      setup({ jobTimeMs: null, manual: true });
-      await sched.startRound('T1', roundInfo('R1', ['g1']), null);
-      await sched.engine!.quit();
+    it('the backoff ends when a config change got there first', async () => {
+      setup({ topN: 1, manual: true });
+      await spareExits();
       await poll(() => fire.length === 1);
       expect(sched.copyState('main')).toBe('restarting');
       await sched.setEngine(engineConfig('fake'));
       expect(sched.copyState('main')).toBe('up');
       fire[0]();
       await sched.setPasses(on(one(null))); // waits for the timer's turn on the serial chain
-      expect(count('uci')).toBe(2);
+      expect(count('uci')).toBe(2); // the Job's, and setEngine's check
     });
 
-    it('is not relaunched after stop()', async () => {
-      setup({ jobTimeMs: null, manual: true });
-      await sched.startRound('T1', roundInfo('R1', ['g1']), null);
-      await sched.engine!.quit();
+    it('nothing is launched after stop()', async () => {
+      setup({ topN: 1, manual: true });
+      await spareExits();
       await poll(() => fire.length === 1);
       await sched.stop();
       fire[0]();
       await sched.setPasses(on(one(null)));
       expect([count('uci'), sched.copyState('main')]).toEqual([1, null]);
     });
+  });
+});
+
+describe('Scheduler pause and resume', () => {
+  /** The paused Runs' processes (main, multi), oldest first. */
+  const pausedProcs = () =>
+    [
+      ...(
+        sched as unknown as { started: Map<string, { proc: { main: Engine; multi: Engine | null } }> }
+      ).started.values(),
+    ]
+      .filter((r) => r.proc.main !== sched.engine)
+      .flatMap((r) => [r.proc.main, ...(r.proc.multi ? [r.proc.multi] : [])]);
+  const queued = (id: string, ply: number) =>
+    (sched as unknown as { queue: { get(b: string, p: number): { started?: boolean } | null } }).queue.get(id, ply);
+  /** g1's ply 1 search (on a 5000 ms budget) paused by its Board's next move; ply 2 runs. */
+  async function pausedPly1(): Promise<Engine[]> {
+    setup({ topN: 1, passesMs: [5000, null] });
+    await sched.startRound('T1', roundInfo('R1', ['g1']), null);
+    src.push(upd('g1', E4.slice(0, 1)));
+    await until(() => searching('g1', 1) && hasLines());
+    src.push(upd('g1', E4.slice(0, 2)));
+    await until(() => searching('g1', 2));
+    const procs = pausedProcs().filter((e) => !e.exited);
+    expect(procs.length).toBeGreaterThanOrEqual(2); // ply 1's pair (ply 0's too, paused when the first move came)
+    expect(procs.every((e) => e.paused)).toBe(true);
+    expect(queued('g1', 1)).toMatchObject({ tier: 'backfill', started: true });
+    return procs;
+  }
+
+  it('runs Jobs one after another on the spares: no backoff, no restart counted', async () => {
+    setup({ topN: 2 });
+    await sched.startRound('T1', roundInfo('R1', ['g1', 'g2']), null);
+    src.push(upd('g1', E4));
+    src.push(upd('g2', D4));
+    await idle();
+    expect([0, 1, 2, 3].every((i) => complete('g1', i) && complete('g2', i))).toBe(true);
+    expect([sched.copyRestarts('main'), sched.copyRestarts('multi'), delays]).toEqual([0, 0, []]);
+    expect(count('uci')).toBeLessThan(8); // 8 Jobs, mostly on one reused process
+  });
+
+  it('a correction kills the paused search of the replaced ply: nothing recorded, no crash counted', async () => {
+    const crashed = await outcomes('crashed');
+    const procs = await pausedPly1();
+    const ply1 = procs.slice(-2);
+    src.push(upd('g1', ['d2d4'])); // ply 1 replaced: its paused search is of the wrong position
+    await poll(() => ply1.every((e) => e.exited));
+    await until(() => positions().includes('position startpos moves d2d4')); // the new ply 1, from scratch
+    expect([(await outcomes('crashed')) - crashed, state.dead, sched.copyRestarts('main')]).toEqual([0, [], 0]);
+  });
+
+  it('untracking a Board, or removing its Event, kills its paused searches', async () => {
+    const procs = await pausedPly1();
+    await sched.setTracked('T1', []);
+    await poll(() => procs.every((e) => e.exited));
+    expect(sched.paused).toEqual([]);
+    await sched.setTracked('T1', ['g1']);
+    await until(() => searching('g1', 2));
+    src.push(upd('g1', E4)); // ply 2 paused
+    await until(() => searching('g1', 3));
+    const more = pausedProcs();
+    expect(more.length).toBeGreaterThan(0);
+    await sched.removeEvent('T1');
+    await poll(() => more.every((e) => e.exited));
+    expect(sched.paused).toEqual([]);
+  });
+
+  it('a paused process that dies counts as its Job crashing, and the Job is searched again', async () => {
+    const crashed = await outcomes('crashed');
+    const procs = await pausedPly1();
+    const main = procs.at(-2)!;
+    process.kill(main.pid!, 'SIGKILL');
+    await poll(() => main.exited);
+    await vi.waitFor(async () => expect((await outcomes('crashed')) - crashed).toBe(1));
+    expect(queued('g1', 1)?.started).toBeFalsy();
+    expect(sched.copyRestarts('main')).toBe(1);
+  });
+
+  it('a config change and shutdown kill paused searches at once', async () => {
+    const interrupted = await outcomes('interrupted');
+    const procs = await pausedPly1();
+    let t0 = Date.now();
+    await sched.setEngine(engineConfig('fake'));
+    expect(Date.now() - t0).toBeLessThan(1000);
+    expect(procs.every((e) => e.exited)).toBe(true);
+    expect((await outcomes('interrupted')) - interrupted).toBeGreaterThanOrEqual(2); // the running one, the paused ones
+    expect(queued('g1', 1)?.started).toBeFalsy(); // queued again, from scratch
+    await until(() => searching('g1', 2) && hasLines());
+    src.push(upd('g1', E4));
+    await until(() => searching('g1', 3));
+    const more = pausedProcs();
+    t0 = Date.now();
+    await sched.stop();
+    expect(Date.now() - t0).toBeLessThan(1000);
+    expect(more.every((e) => e.exited)).toBe(true);
+  });
+
+  it('times a Job by its search, not by the time it was paused', async () => {
+    await pausedPly1();
+    t += 60_000;
+    await stopBoth(); // ply 2 done: ply 1 resumes
+    await until(() => searching('g1', 1));
+    t += 7;
+    await stopBoth();
+    await until(() => complete('g1', 1));
+    const samples = (sched as unknown as { samples: { ms: number }[] }).samples;
+    expect(samples.map((x) => x.ms)).toEqual([60_000, 7]); // ply 2 ran those 60 s; ply 1 was paused for them
   });
 });
 
@@ -1124,8 +1256,8 @@ describe('Scheduler Passes', () => {
     expect(sched.passCounts).toEqual([]);
   });
 
-  it('evicts a deepening Job for a new position and drops its result when it is no deeper', async () => {
-    const [discarded, upgrade] = [await outcomes('discarded', '1'), await val(evictions, { reason: 'upgrade' })];
+  it('pauses a deepening Job for a new position and resumes it before other Jobs of its Pass', async () => {
+    const upgrade = await val(pauses, { reason: 'upgrade' });
     setup({ topN: 2, passesMs: [5, 5000] });
     await sched.startRound('T1', roundInfo('R1', ['g1', 'g2']), null);
     src.push(upd('g1', ['e2e4']));
@@ -1134,26 +1266,27 @@ describe('Scheduler Passes', () => {
     src.push(upd('g2', ['d2d4']));
     await until(() => complete('g2', 1));
     expect(evalOf('g1', 1)).toMatchObject({ kind: 'complete', depth: 3, nodes: 5000 }); // the Pass 0 eval stays
-    expect(sched.evictions[0]).toMatchObject({ boardId: 'g1', ply: 1, reason: 'upgrade', depth: 3 });
-    expect((await val(evictions, { reason: 'upgrade' })) - upgrade).toBe(1);
-    expect((await outcomes('discarded', '1')) - discarded).toBe(1);
-    expect(sched.passCounts[1] + (sched.running?.pass === 1 ? 1 : 0)).toBe(2); // g1 again, and g2
+    expect(sched.evictions[0]).toMatchObject({ boardId: 'g1', ply: 1, reason: 'upgrade', action: 'paused', depth: 3 });
+    expect((await val(pauses, { reason: 'upgrade' })) - upgrade).toBe(1);
+    await until(() => searching('g1', 1) && site.snapshot().search?.pass === 1); // started first: before g2's Pass 1
+    await stopBoth(); // as if its budget were done
+    await until(() => evalOf('g1', 1)?.nodes === 5_000_000);
+    expect(positions().filter((p) => p === 'position startpos moves e2e4')).toHaveLength(2); // Pass 0, one Pass 1
   });
 
-  it('keeps an interrupted deepening search that got deeper, as Complete, and searches it again', async () => {
+  it('keeps a deepening search stopped because its Pass was turned off, as Complete, when it got deeper', async () => {
+    const upgrade = await val(evictions, { reason: 'upgrade' });
     setup({ topN: 1, passesMs: [5, 5000], init: resumed(1, 5) });
     await sched.resume();
     await until(() => searching('g1', 1) && site.snapshot().search?.depth === 3);
     expect(site.snapshot().search?.pass).toBe(1);
-    t += 1234;
-    src.push(upd('g1', ['e2e4', 'e7e5'])); // its Board moved on
-    await until(() => complete('g1', 2));
+    await sched.setPasses(on(one(5))); // Pass 1 off: stopped, not paused
+    await poll(() => sched.running === null);
     // It searched 3000 nodes: below the 5000 of the Pass 0 eval it replaces (5 ms, before node budgets), which it keeps.
     expect(evalOf('g1', 1)).toMatchObject({ kind: 'complete', depth: 3, nodes: 5000 });
-    expect(sched.evictions[0]).toMatchObject({ boardId: 'g1', ply: 1, reason: 'stale' });
-    await poll(() => sched.running?.pass === 1);
-    const pass1 = sched.passCounts[1] + 1; // the waiting ones and the running one
-    expect(pass1).toBe(2); // ply 1 again (5000 nodes < 5M), and ply 2
+    expect(sched.evictions[0]).toMatchObject({ boardId: 'g1', ply: 1, reason: 'upgrade', action: 'dropped' });
+    expect((await val(evictions, { reason: 'upgrade' })) - upgrade).toBe(1);
+    expect(sched.paused).toEqual([]);
   });
 
   it('setPasses queues the positions a new Pass applies to, and drops the Jobs of a Pass turned off', async () => {

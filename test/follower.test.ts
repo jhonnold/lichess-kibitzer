@@ -381,7 +381,7 @@ describe('Site and Follower', () => {
     expect(cancels[1]).not.toHaveBeenCalled();
     expect(site.event('T1')).toBeUndefined();
     expect(site.event('T2')!.round?.roundId).toBe('B1');
-    expect(sched.engine).not.toBeNull();
+    expect(sched.copyState('main')).toBe('up');
     t = status('T2').swapAt!;
     await follower('T2').tick();
     expect(site.event('T2')!.round?.roundId).toBe('B2');
