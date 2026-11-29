@@ -41,6 +41,7 @@ export class Engine extends EventEmitter<Events> {
   private lastSearch?: Promise<SearchResult>;
   private hasExited = false;
   private hashMb?: number; // the last Hash sent
+  private isPaused = false;
 
   private constructor(
     private readonly proc: ChildProcess,
@@ -97,6 +98,31 @@ export class Engine extends EventEmitter<Events> {
     return this.hasExited;
   }
 
+  /** The process id (tests, status). */
+  get pid(): number | undefined {
+    return this.proc.pid;
+  }
+
+  /** Stopped with SIGSTOP (pause()), not yet resumed. */
+  get paused(): boolean {
+    return this.isPaused;
+  }
+
+  /** SIGSTOP: the process stops where it is and uses no CPU. A `go nodes` search loses nothing (its budget counts work,
+   *  not time); a `movetime` one would end at once on resume. Commands sent meanwhile wait in the pipe. */
+  pause(): void {
+    if (this.hasExited || this.isPaused) return;
+    this.isPaused = true;
+    this.proc.kill('SIGSTOP');
+  }
+
+  /** SIGCONT after pause(). */
+  resume(): void {
+    if (this.hasExited || !this.isPaused) return;
+    this.isPaused = false;
+    this.proc.kill('SIGCONT');
+  }
+
   /** Queued. No value sends a button-style option. */
   setOption(name: string, value?: string | number | boolean): void {
     if (name === 'Hash' && value !== undefined) this.hashMb = Number(value);
@@ -135,14 +161,16 @@ export class Engine extends EventEmitter<Events> {
     return p;
   }
 
-  /** Stops every search enqueued so far. Resolves with the last one's result, or undefined if none. */
+  /** Stops every search enqueued so far (resumes a paused process). Resolves with the last one's result, or undefined if
+   *  none. */
   stop(): Promise<SearchResult | undefined> {
     this.stopGen++;
     this.sendStop();
+    this.resume();
     return this.lastSearch ?? Promise.resolve(undefined);
   }
 
-  /** Sends `quit`; SIGKILLs the process if it has not exited after timeoutMs. */
+  /** Sends `quit` (resumes a paused process); SIGKILLs the process if it has not exited after timeoutMs. */
   quit(timeoutMs = 1000): Promise<void> {
     if (this.hasExited) return Promise.resolve();
     return new Promise<void>((resolve) => {
@@ -152,10 +180,11 @@ export class Engine extends EventEmitter<Events> {
         resolve();
       });
       this.send('quit');
+      this.resume();
     });
   }
 
-  /** SIGKILLs the process at once, mid-search too (no `quit`). Resolves once it has exited. */
+  /** SIGKILLs the process at once, mid-search or paused too (no `quit`). Resolves once it has exited. */
   kill(): Promise<void> {
     if (this.hasExited) return Promise.resolve();
     return new Promise<void>((resolve) => {
@@ -211,6 +240,7 @@ export class Engine extends EventEmitter<Events> {
 
   private onExit = (code: number | null, signal: NodeJS.Signals | null) => {
     this.hasExited = true;
+    this.isPaused = false;
     const err = new Error('engine exited');
     const a = this.active;
     this.active = undefined;

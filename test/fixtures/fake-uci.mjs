@@ -3,7 +3,8 @@
 // --ply-score (cp = 100 * plies + 10 * depth - multipv, so 29 at depth 3 / multipv 1 from the start),
 // --legal-pv (line k = the k-th legal move + the first legal reply; cp = 10 * depth + [40, 30, -20, -100, -300][k - 1]
 // from the side to move, so 70/60/10/-70/-270 at depth 3; overrides --ply-score), --offset <cp> (added to every score).
-// --nps <nodes per ms> (default 1000): `go nodes N` finishes after N / nps ms with its depth-3 lines again at 1.15 N nodes,
+// --nps <nodes per ms> (default 1000): `go nodes N` finishes after N / nps ms of searching with its depth-3 lines again at
+// 1.15 N nodes. It counts timer ticks, not wall time, so a SIGSTOP pause does not use up its budget (as Berserk's nodes),
 // --early (`go nodes N` finishes at once after depth 3, below the budget, as on a mate).
 // bestmove = the first move of the last multipv 1 line (e2e4 before any).
 import { appendFileSync } from 'node:fs';
@@ -29,6 +30,7 @@ const finish = () => {
   if (!pending) return;
   pending.last?.();
   clearTimeout(pending.timer);
+  clearInterval(pending.ticker);
   pending = null;
   log(`> bestmove ${best}`);
   out(`bestmove ${best}`);
@@ -89,7 +91,14 @@ createInterface({ input: process.stdin }).on('line', (line) => {
       pending = {};
       if (flag('--early')) return void finish();
       pending.last = () => depth(3, Math.round(1.15 * n)); // its depth again, at the soft limit
-      pending.timer = setTimeout(finish, n / nps);
+      // Ticks of up to 5 ms: after a SIGCONT an overdue interval fires once, so paused time is not counted.
+      const ms = n / nps;
+      const tick = Math.max(1, Math.min(5, ms));
+      let searched = 0;
+      pending.ticker = setInterval(() => {
+        searched += tick;
+        if (searched >= ms) finish();
+      }, tick);
       return;
     }
     const mt = rest[0] === 'movetime' ? Number(rest[1]) : null;

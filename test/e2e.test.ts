@@ -390,6 +390,11 @@ describe('live analysis over SSE', () => {
         expect([st.deep, st.deepLanes]).toEqual([[], { main: null, multi: null }]);
       }, WAIT);
       expect(srv.scheduler.engine).toBeNull(); // on the deep pair only
+      await vi.waitFor(() => {
+        // the last frames may still be on their way
+        expect(c.events.findLast((e) => e.type === 'deep-search')).toEqual({ type: 'deep-search', deep: null });
+        expect(c.events.findLast((e) => e.type === 'queue')).toMatchObject({ queue: { deep: [] } });
+      }, WAIT);
       const after = await archived();
       expect(after.boards[1].plies.map((p) => [p.eval?.kind, p.eval?.nodes])).toEqual(
         Array(5).fill(['complete', 20_000]),

@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Chess } from 'chess.js';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Engine, probeEngine } from '../../src/engine/engine.js';
 import type { UciInfo } from '../../src/engine/uci-parser.js';
 
@@ -119,6 +119,53 @@ describe('Engine', () => {
     const r = await e.stop();
     expect(await p).toEqual(r);
     expect(r?.info).toEqual(expect.objectContaining({ depth: 3, nodes: 3000 }));
+  });
+
+  it('a paused node search does not use up its budget and ends with the same result', async () => {
+    const e = await start(['--nps', '10']); // 1000 nodes = 100 ms of searching
+    const t0 = Date.now();
+    const p = e.search([], { nodes: 1000 });
+    await delay(30);
+    e.pause();
+    expect(e.paused).toBe(true);
+    const state = () => readFileSync(`/proc/${e.pid}/stat`, 'utf8').split(' ')[2];
+    await vi.waitFor(() => expect(state()).toBe('T')); // the signal lands asynchronously
+    await delay(300);
+    e.resume();
+    expect(e.paused).toBe(false);
+    const r = await p;
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(390); // 100 ms searched + 300 ms paused, minus tick slack
+    expect(r.info).toEqual(expect.objectContaining({ depth: 3, nodes: 1150 }));
+  });
+
+  it('stop and quit sent to a paused engine resume it first', async () => {
+    const e = await start();
+    const p = e.search([], { nodes: 1e9 });
+    await delay(20);
+    e.pause();
+    const r = await e.stop();
+    expect(await p).toEqual(r);
+    expect(e.paused).toBe(false);
+    void e.search([], { nodes: 1e9 });
+    await delay(20);
+    e.pause();
+    const exit = once(e, 'exit');
+    const t0 = Date.now();
+    await e.quit();
+    expect(Date.now() - t0).toBeLessThan(500); // quit, not the SIGKILL after 1 s
+    expect(await exit).toEqual([0, null]);
+  });
+
+  it('kill ends a paused engine', async () => {
+    const e = await start();
+    const search = e.search([], 'infinite');
+    await delay(20);
+    e.pause();
+    const exit = once(e, 'exit');
+    await e.kill();
+    expect(await exit).toEqual([null, 'SIGKILL']);
+    expect(e.paused).toBe(false);
+    await expect(search).rejects.toThrow(/engine exited/);
   });
 
   it('resolves an infinite search only when stopped', async () => {
