@@ -10,14 +10,15 @@ requirements_, kept outside this repo). This doc says what the app needs from th
 - **A UCI engine binary** readable and executable by the `kibitzer` user, outside `/home` (the unit sets
   `ProtectHome=true`). Default: Berserk at `/usr/local/bin/berserk`.
 - **Berserk** with the `SoftNodes` option (its `uci` output lists it): the Passes are `go nodes` budgets tuned to
-  the build `1d2354d` (net `berserk-6fd12bbd95c8.nn`). Another engine, or a much changed Berserk, means re-measuring
-  them.
-- **Memory** per engine process: about 49 MB plus its Hash (live: 8 MB Pass 1, 64 MB Pass 2; deep analysis: 512 MB),
+  the build `1d2354d` (net `berserk-6fd12bbd95c8.nn`). Production runs `main` `64dba9f` with `N_HIDDEN 1024` and net
+  0048 (`sha256 86cf982e1e64…`, not published; see [Updating Berserk](#updating-berserk)): the same budgets in nodes,
+  fewer nodes per second. Another engine, or a much changed Berserk, means re-measuring them.
+- **Memory** per engine process: about 95 MB plus its Hash (live: 8 MB Pass 1, 64 MB Pass 2; deep analysis: 512 MB),
   plus Node's own footprint (sizing is homelab's). Each started live Job has its own pair (main MultiPV 1, Lines
-  MultiPV N): the running one, and paused ones (SIGSTOP: no CPU, their memory held), about 114 MB a Pass 1 pair and
-  226 MB a Pass 2 pair, held under a 2048 MB pool (estimated; `kibitzer_engine_pool_mb`). A finished Job's pair stays
+  MultiPV N): the running one, and paused ones (SIGSTOP: no CPU, their memory held), about 206 MB a Pass 1 pair and
+  318 MB a Pass 2 pair, held under a 2048 MB pool (estimated; `kibitzer_engine_pool_mb`). A finished Job's pair stays
   as a spare for the next Job; none run when Idle. Two more, the deep pair (main MultiPV 1, multi MultiPV 5, about
-  1.1 GB together), run while a deep analysis request is pending, alongside the live ones. At live load (a new
+  1.2 GB together), run while a deep analysis request is pending, alongside the live ones. At live load (a new
   position about every 18 s) a few Jobs are paused at most. A paused engine never reads its stdin, so it does not exit
   when Node dies: the unit's `KillMode=mixed` (SIGKILL to the whole cgroup once the service stops) is what cleans
   them up after a crash. Keep it.
@@ -181,7 +182,9 @@ the restart. If `.env.example` gained a var, add it to `.env`.
 ### Updating Berserk
 
 The engine is spawned when a Round is tracked or resumed, so a new binary takes effect on the next spawn.
-After building Berserk from current `main` (homelab), install it and restart:
+Production's build is not plain `main`: net 0048 is 1024 wide, so `src/nn/defs.h` has `N_HIDDEN 1024` (a local edit)
+and the build passes `EVALFILE=<path to the 0048 net>`. A plain `main` build embeds the default 512-wide net. The
+homelab host doc has the recipe. After building (homelab), install it and restart:
 
 ```bash
 sudo install -m 755 berserk /usr/local/bin/berserk   # replaces the file; a running engine keeps the old one
