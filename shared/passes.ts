@@ -6,10 +6,10 @@ export type PassNodes = readonly [number, number];
 export const PASS_NODES: PassNodes = [1_000_000, 10_000_000];
 export const PASS_HASH_MB: readonly [number, number] = [8, 64];
 
-/** Memory of one engine process searching a Pass: ~49 MB private (measured at Hash 16; the net is shared) plus its
- *  Hash. The live pool (running and paused Jobs, 2 processes each) is held under POOL_MB: ~2.6 GB is left for it on the
+/** Memory of one engine process searching a Pass: ~95 MB private plus its Hash (measured at Hash 16 with net 0048,
+ *  1024 wide: each process copies the weights; only the net embedded in the binary is shared). The live pool (running and paused Jobs, 2 processes each) is held under POOL_MB: ~2.6 GB is left for it on the
  *  4 GiB host (search-budgets ADR 0002). Estimates, not RSS. */
-export const PROCESS_MB = 49;
+export const PROCESS_MB = 95;
 export const POOL_MB = 2048;
 export const processMb = (pass: number): number => PROCESS_MB + (PASS_HASH_MB[pass] ?? 0);
 

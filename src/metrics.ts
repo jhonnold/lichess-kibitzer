@@ -101,7 +101,7 @@ export const engineProcesses = new Gauge({
     for (const role of ['main', 'multi'] as const) this.set({ role }, src.scheduler.processes[role]);
   },
 });
-/** Estimated memory of the running and paused Jobs' processes (49 MB + Hash each), and its cap. */
+/** Estimated memory of the running and paused Jobs' processes (95 MB + Hash each), and its cap. */
 export const enginePoolMb = new Gauge({
   name: 'kibitzer_engine_pool_mb',
   help: "Estimated memory (MB) of the running and paused Jobs' engine processes (kind used), and its cap (kind cap)",

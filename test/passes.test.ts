@@ -80,8 +80,8 @@ describe('formatNodes', () => {
 });
 
 describe('processMb', () => {
-  it('is ~49 MB plus the Pass Hash: ~114 MB a Pass 0 pair, ~226 MB a Pass 1 pair', () => {
-    expect([processMb(0), processMb(1)]).toEqual([57, 113]);
-    expect(Math.floor(POOL_MB / (2 * processMb(1)))).toBe(9); // Pass 1 pairs the pool holds
+  it('is ~95 MB plus the Pass Hash: ~206 MB a Pass 0 pair, ~318 MB a Pass 1 pair', () => {
+    expect([processMb(0), processMb(1)]).toEqual([103, 159]);
+    expect(Math.floor(POOL_MB / (2 * processMb(1)))).toBe(6); // Pass 1 pairs the pool holds
   });
 });
