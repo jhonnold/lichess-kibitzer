@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { archiveHash } from '../shared/route.js';
+import { eventRoundHash } from '../shared/route.js';
 import { tileView } from '../shared/overview.js';
 import { positionAt } from '../shared/viewer.js';
 import type { Board, Ply, Result } from '../shared/types.js';
@@ -28,9 +28,9 @@ describe('tileView', () => {
     expect(t.position.lastMove).toEqual(['g1', 'f3']);
   });
 
-  it('takes the link from the caller (archive tiles stay in the Archive)', () => {
-    expect(tileView(live, (n) => archiveHash('abcdefgh', 'ABCDEFG1', n)).href).toBe(
-      '#/archive/abcdefgh/ABCDEFG1/board/3',
+  it('takes the link from the caller (past Round tiles link to that Round)', () => {
+    expect(tileView(live, (n) => eventRoundHash('abcdefgh', 'ABCDEFG1', n)).href).toBe(
+      '#/e/abcdefgh/r/ABCDEFG1/board/3',
     );
   });
 

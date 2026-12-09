@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
   import { fetchArchive } from '$lib/archive.svelte';
   import type { ArchiveEvent, ArchiveRound } from '$shared/archive';
-  import { archiveHash } from '$shared/route';
+  import { eventRoundHash } from '$shared/route';
 
   let events = $state<ArchiveEvent[] | null>(null);
   let error = $state<string | null>(null);
@@ -42,7 +42,7 @@
           <ul>
             {#each ev.rounds as r (r.roundId)}
               <li>
-                <a href={archiveHash(r.tourId, r.roundId)}>
+                <a href={eventRoundHash(r.tourId, r.roundId)}>
                   <div class="what">
                     <div class="name">{r.name}</div>
                     <div class="meta">

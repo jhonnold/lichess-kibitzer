@@ -1,13 +1,20 @@
 <script lang="ts">
   import { MARK_GLYPH, latestMark } from '$shared/analysis';
   import type { ArchiveCtx } from '$shared/archive';
-  import { archiveHash, boardHash } from '$shared/route';
+  import { boardHref } from '$shared/route';
   import type { Board } from '$shared/types';
   import { archivedResult, boardState, formatResult, shortName } from '$shared/viewer';
 
-  type Props = { boards: Board[]; selected: number; ctx?: ArchiveCtx | null; query?: string; tourId?: string | null };
-  const { boards, selected, ctx = null, query = '', tourId = null }: Props = $props();
-  const href = (n: number) => (ctx ? archiveHash(ctx.tourId, ctx.roundId, n) : boardHash(n, undefined, tourId)) + query;
+  type Props = {
+    boards: Board[];
+    selected: number;
+    ctx?: ArchiveCtx | null;
+    query?: string;
+    tourId?: string | null;
+    roundId?: string | null;
+  };
+  const { boards, selected, ctx = null, query = '', tourId = null, roundId = null }: Props = $props();
+  const href = (n: number) => boardHref({ tourId: ctx?.tourId ?? tourId, roundId: ctx?.roundId ?? roundId }, n) + query;
   // Every Board: the Tracked ones first, then the others (dimmed, unless none is Tracked: an imported Round), each part
   // in board order.
   const ordered = $derived([...boards.filter((b) => b.tracked), ...boards.filter((b) => !b.tracked)]);

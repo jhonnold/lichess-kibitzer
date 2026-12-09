@@ -68,7 +68,7 @@ Gate before commit: `npm run lint && npm run check && npm test && npm run build`
 | Deep analysis (own engine pair and lanes, requests, restart/resume, archived Rounds held in memory, deep-search SSE, routes, Viewer buttons, Archive refetch) | `src/deep.ts` (`DeepScheduler`), `shared/deep.ts`, `src/scheduler.ts` (`requestDeep`, `cancelDeep`), `src/engine-copy.ts`, `src/archive-rounds.ts`, `src/site-state.ts`, `src/routes/admin.ts`, `web/src/lib/admin.svelte.ts`, `shared/archive.ts` (`deepInRound`, `withDeep`) |
 | Job time benchmark (time-based, historical) | `scripts/bench-jobtime.mjs`, `docs/jobtime.md` |
 | Demo server (`npm run demo`; fake engine, synthesized Round, `--events N` for several; flags in file header) | `scripts/demo.ts` |
-| Hash router (routes, `#/e/<tourId>/…` forms, deep links to a move, streaming layout params) | `shared/route.ts` |
+| Hash router (routes, `#/e/<tourId>/…` and `#/e/T/r/R/…` forms, `#/archive/…` redirects, deep links to a move, streaming layout params); tab titles | `shared/route.ts`, `shared/title.ts` |
 | Tests | `test/` |
 | Build config | `vite.config.ts`, `vitest.config.ts`, `tsconfig.backend.json`, `web/svelte.config.js`, `web/tsconfig.json` |
 | Lint / format | `eslint.config.js`, `.prettierrc`, `.editorconfig` |

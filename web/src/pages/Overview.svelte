@@ -3,7 +3,7 @@
   import type { SnapSource } from '$lib/live.svelte';
   import { deepInRound, outcomeOf, type ArchiveCtx } from '$shared/archive';
   import type { Layout } from '$shared/route';
-  import { archiveHash, boardHash } from '$shared/route';
+  import { boardHref } from '$shared/route';
   import { boardState, viewerMessage } from '$shared/viewer';
   import BoardTile from '../components/BoardTile.svelte';
 
@@ -14,9 +14,17 @@
     query = '',
     ctx = null,
     tourId = null,
-  }: { store: SnapSource; layout: Layout; query?: string; ctx?: ArchiveCtx | null; tourId?: string | null } = $props();
+    roundId = null,
+  }: {
+    store: SnapSource;
+    layout: Layout;
+    query?: string;
+    ctx?: ArchiveCtx | null;
+    tourId?: string | null;
+    roundId?: string | null;
+  } = $props();
   const href = $derived(
-    (n: number) => (ctx ? archiveHash(ctx.tourId, ctx.roundId, n) : boardHash(n, undefined, tourId)) + query,
+    (n: number) => boardHref({ tourId: ctx?.tourId ?? tourId, roundId: ctx?.roundId ?? roundId }, n) + query,
   );
   const snap = $derived(store.snap);
   let now = $state(Date.now());

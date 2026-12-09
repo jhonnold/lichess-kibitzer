@@ -13,18 +13,21 @@
   import { unknownTour } from '$shared/events';
   import {
     ARCHIVE_HASH,
-    archiveHash,
     backHash,
+    eventRoundHash,
     homeHash,
+    isPast,
     layoutOf,
     navLinks,
     overviewToggle,
     parseHash,
+    refOf,
     resolveRoute,
     routeTour,
     switchHref,
     type LastBoard,
   } from '$shared/route';
+  import { adminTitle, archiveTitle, eventsTitle, overviewTitle } from '$shared/title';
   import type { Board } from '$shared/types';
   import { boardState, selectedBoard } from '$shared/viewer';
 
@@ -33,6 +36,13 @@
   // Hash router: see shared/route.ts. One LiveStore (one EventSource) for every page, bound to the stream tour.
   let hash = $state(location.hash);
   const parsed = $derived(parseHash(hash));
+  // An old form (`#/archive/T/R…`) is replaced by its new one, the query kept.
+  $effect(() => {
+    const to = parsed.redirect;
+    if (!to) return;
+    history.replaceState(null, '', to);
+    hash = to;
+  });
   const store = new LiveStore();
   // Bare `#/` is the Events list once more than one Event is registered (see resolveRoute).
   // The list-or-Viewer choice for bare `#/` is made once per navigation, at the first snapshot: an Event added or
@@ -54,11 +64,22 @@
   });
   const archive = new ArchiveStore(() => store.snap); // the stream's Queue is site-wide: it has every deep request
 
-  // The stream's Event: the tourId of the last Event-scoped route (sticky across Admin/Archive). Computed with the
-  // route, not in an effect, so the Viewer never rewrites the new Event's hash with the old Event's. null = the Primary.
+  // A named Round (`#/e/T/r/R…`) is live when it is its Event's Current Round, else past (from the Archive). Which one
+  // is known from the first snapshot (the Event list is site-wide); until then the page waits.
+  let known = $state(false);
+  $effect(() => {
+    if (store.snap) known = true;
+  });
+  const at = $derived(refOf(route));
+  const named = $derived(at?.roundId != null);
+  const past = $derived(known && isPast(route, store.events));
+
+  // The stream's Event: the tourId of the last live Event-scoped route (sticky across Admin, the Archive and past
+  // Rounds). Computed with the route, not in an effect, so the Viewer never rewrites the new Event's hash with the old
+  // Event's. null = the Primary.
   let lastTour: string | null = null;
   const tour = $derived.by(() => {
-    const t = routeTour(route);
+    const t = named && !known ? undefined : routeTour(route, past);
     if (t !== undefined) lastTour = t;
     return lastTour;
   });
@@ -66,54 +87,52 @@
   $effect(() => store.connect(tour));
   const ready = $derived(store.tour === tour);
   const notFollowed = $derived(
-    (route.page === 'viewer' || route.page === 'round') && ready && unknownTour(store.snap, tour),
+    (route.page === 'viewer' || route.page === 'round') && !past && ready && unknownTour(store.snap, tour),
   );
 
+  // The page's store: the archived Round on a past Round, else the live stream.
+  const shown = $derived(past ? archive : store);
   let last = $state<LastBoard | null>(null);
   $effect(() => {
-    if (route.page === 'viewer') last = { tour: route.tourId, board: route.board };
+    if (route.page === 'viewer') last = { tour: route.tourId, round: route.roundId, board: route.board };
   });
-  // Where `o` returns to from the overview: the last Board seen in this Event, else its default Board (the first
-  // Tracked one; board 1 may be untracked).
+  // Where `o` returns to from the overview: the last Board seen in this Event (or named Round), else its default Board
+  // (the first Tracked one; board 1 may be untracked).
   const firstBoard = (boards: readonly Board[] = []) => selectedBoard(boards, null)?.board ?? 1;
-  const back = $derived(backHash(last, tour, multi && ready ? firstBoard(store.snap?.round?.boards) : null) + query);
+  const back = $derived(
+    (named && at
+      ? backHash(last, at.tourId, firstBoard(shown.snap?.round?.boards), at.roundId)
+      : backHash(last, tour, multi && ready ? firstBoard(store.snap?.round?.boards) : null)) + query,
+  );
 
-  // The archived Round on screen: one fetch per Round; every Board, with its analysis as of the swap (none: imported).
-  let lastArchiveBoard = $state<number | null>(null);
+  // The past Round on screen: one fetch per Round; every Board, with its analysis as of the swap (none: imported).
   $effect(() => {
-    if (route.page !== 'archive-round') return;
-    archive.load(route.tourId, route.roundId);
-    if (route.board !== null) lastArchiveBoard = route.board;
+    if (past && at?.tourId && at.roundId) archive.load(at.tourId, at.roundId);
   });
   // While deep analysis writes the Round on screen, fetch it again every 15 s, and once more when its requests end. A
   // boolean, so the Queue frames of every Job start don't restart the timer.
-  const deepHere = $derived(route.page === 'archive-round' && deepInRound(store.snap?.queue.deep, archive.snap?.round));
+  const deepHere = $derived(past && deepInRound(store.snap?.queue.deep, archive.snap?.round));
   $effect(() => {
     if (!deepHere) return;
     const timer = setInterval(() => archive.refresh(), DEEP_REFETCH_MS);
     return () => {
       clearInterval(timer);
-      if (route.page === 'archive-round') archive.refresh(); // its last plies; a no-op while another Round loads
+      if (past) archive.refresh(); // its last plies; a no-op while another Round loads
     };
   });
-  const archiveBack = $derived(
-    route.page === 'archive-round'
-      ? archiveHash(route.tourId, route.roundId, lastArchiveBoard ?? firstBoard(archive.snap?.round?.boards)) + query
-      : ARCHIVE_HASH,
-  );
 
   // Navigation (hidden under ?chrome=0): the sections, and what is on screen.
-  const links = $derived(navLinks(route, back, query, tour, multi));
+  const links = $derived(navLinks(route, back, query, tour, multi, past));
   const here = $derived(
     route.page === 'events'
       ? { kind: 'live' as const, event: null, round: null, live: false }
-      : route.page === 'archive-round'
+      : past && at?.tourId && at.roundId
         ? {
             kind: 'archived' as const,
             event: archive.snap?.event?.name ?? null,
             round: archive.snap?.round?.name ?? null,
-            roundHref: archiveHash(route.tourId, route.roundId) + query,
-            board: route.board,
+            roundHref: eventRoundHash(at.tourId, at.roundId) + query,
+            board: route.page === 'viewer' ? route.board : null,
           }
         : {
             kind: 'live' as const,
@@ -122,6 +141,19 @@
             live: !!store.snap?.round?.boards.some((b) => b.tracked && boardState(b) === 'live'), // as EventSummary.live
           },
   );
+
+  // Tab titles; the Viewer sets its own (it has the game and its eval).
+  $effect(() => {
+    if (route.page === 'viewer') return;
+    document.title =
+      route.page === 'events'
+        ? eventsTitle()
+        : route.page === 'admin'
+          ? adminTitle()
+          : route.page === 'archive'
+            ? archiveTitle()
+            : overviewTitle(shown.snap?.round?.name ?? null, shown.snap?.event?.name ?? null);
+  });
 
   onMount(() => {
     const onHashChange = () => {
@@ -144,12 +176,7 @@
       /^(INPUT|TEXTAREA|SELECT)$/.test(t?.tagName ?? '')
     )
       return;
-    const to =
-      route.page === 'archive-round'
-        ? route.board === null
-          ? archiveBack
-          : archiveHash(route.tourId, route.roundId) + query
-        : overviewToggle(route, back, query);
+    const to = overviewToggle(route, back, query);
     if (to !== null) location.hash = to;
   }
 </script>
@@ -175,33 +202,45 @@
     {:else if route.page === 'events'}
       <Events {store} {query} />
     {:else if route.page === 'round' || route.page === 'viewer'}
-      {#key tour}
-        {#if !ready}
-          <main class="message">Connecting…</main>
-        {:else if notFollowed}
-          <main class="message">
-            <p>
-              This Event is not followed · <a href={homeHash(null) + query}>Live</a> ·
-              <a href={ARCHIVE_HASH}>Archive</a>
-            </p>
-          </main>
+      {#if named && !known}
+        <main class="message">Connecting…</main>
+      {:else if past && at?.tourId && at.roundId}
+        {@const ctx = { tourId: at.tourId, roundId: at.roundId }}
+        {#if archive.error}
+          <main class="message"><p>{archive.error} · <a href={ARCHIVE_HASH}>Archive</a></p></main>
         {:else if route.page === 'round'}
-          <Overview {store} {layout} {query} tourId={route.tourId} />
+          <Overview store={archive} {ctx} {layout} {query} />
         {:else}
-          <Viewer {store} board={route.board} ply={route.ply} {layout} {query} tourId={route.tourId} />
+          <Viewer store={archive} board={route.board} ply={route.ply} {layout} {query} {ctx} />
         {/if}
-      {/key}
+      {:else}
+        {#key tour}
+          {#if !ready}
+            <main class="message">Connecting…</main>
+          {:else if notFollowed}
+            <main class="message">
+              <p>
+                This Event is not followed · <a href={homeHash(null) + query}>Live</a> ·
+                <a href={ARCHIVE_HASH}>Archive</a>
+              </p>
+            </main>
+          {:else if route.page === 'round'}
+            <Overview {store} {layout} {query} tourId={route.tourId} roundId={route.roundId} />
+          {:else}
+            <Viewer
+              {store}
+              board={route.board}
+              ply={route.ply}
+              {layout}
+              {query}
+              tourId={route.tourId}
+              roundId={route.roundId}
+            />
+          {/if}
+        {/key}
+      {/if}
     {:else if route.page === 'archive'}
       <Archive />
-    {:else if route.page === 'archive-round'}
-      {@const ctx = { tourId: route.tourId, roundId: route.roundId }}
-      {#if archive.error}
-        <main class="message"><p>{archive.error} · <a href={ARCHIVE_HASH}>Archive</a></p></main>
-      {:else if route.board === null}
-        <Overview store={archive} {ctx} {layout} {query} />
-      {:else}
-        <Viewer store={archive} board={route.board} ply={route.ply} {layout} {query} {ctx} />
-      {/if}
     {/if}
   </div>
   {#if layout.chrome}<TabBar {links} />{/if}
