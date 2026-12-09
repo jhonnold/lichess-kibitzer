@@ -20,7 +20,8 @@ processes, alongside live analysis.
 | `#/e/<tourId>/round` | Overview of that Event's Current Round: Tracked Boards, then the others |
 | `#/board/n[/ply]`, `#/round` | The same for the Primary Event (old links keep working) |
 | `#/archive` | Archived Rounds |
-| `#/archive/T/R[/board/n[/ply]]` | Archived Round R of Event T: overview, or a Board (and ply) |
+| `#/e/T/r/R[/board/n[/ply]]` | Round R of Event T, live or past: overview, or a Board (and ply) |
+| `#/archive/T/R[/board/n[/ply]]` | Old form: redirects to `#/e/T/r/R[…]` |
 | `#/admin` | Admin (password) |
 
 Several Events can be registered on the Admin page; the Primary Event is the first one, or the one the Admin chooses. The

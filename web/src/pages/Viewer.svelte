@@ -10,7 +10,8 @@
   import BoardStrip from '../components/BoardStrip.svelte';
   import PlayerBar from '../components/PlayerBar.svelte';
   import { arrows } from '$shared/arrows';
-  import { archiveHash, boardHash, homeHash, type Layout } from '$shared/route';
+  import { boardHref, homeHash, type Layout } from '$shared/route';
+  import { gameTitle } from '$shared/title';
   import type { SnapSource } from '$lib/live.svelte';
   import { session } from '$lib/admin.svelte';
   import { adminApi, ApiError } from '$lib/admin-api';
@@ -55,8 +56,10 @@
     query?: string;
     ctx?: ArchiveCtx | null;
     tourId?: string | null; // the route's Event (null = the Primary); live Viewer only
+    roundId?: string | null; // the route's named Round (`#/e/T/r/R/…`); live Viewer only
   };
-  const { store, board, ply = null, layout, query = '', ctx = null, tourId = null }: Props = $props();
+  const { store, board, ply = null, layout, query = '', ctx = null, tourId = null, roundId = null }: Props = $props();
+  const at = $derived({ tourId: ctx?.tourId ?? tourId, roundId: ctx?.roundId ?? roundId });
 
   let now = $state(Date.now());
   onMount(() => {
@@ -103,11 +106,7 @@
     const p = view.live ? undefined : view.ply;
     const n = board ?? game.board;
     const want =
-      (ctx
-        ? archiveHash(ctx.tourId, ctx.roundId, n, p)
-        : board === null && view.live
-          ? homeHash(tourId)
-          : boardHash(n, p, tourId)) + query;
+      (!ctx && roundId === null && board === null && view.live ? homeHash(tourId) : boardHref(at, n, p)) + query;
     if (location.hash !== want) history.replaceState(null, '', want);
   });
 
@@ -160,6 +159,17 @@
     game && view && view.evalPly !== null ? panelInfo(game, view.evalPly, searchAt(view.evalPly)) : null,
   );
   const bar = $derived(game && view && barScore(game, view.ply, searchAt(view.ply)));
+  // The tab title: the pairing, with the latest eval while the game is live, or its result.
+  $effect(() => {
+    if (game && view) {
+      document.title = gameTitle(
+        game,
+        snap?.round?.name ?? null,
+        barScore(game, view.latest, searchAt(view.latest)).score,
+        !!ctx,
+      );
+    }
+  });
   // The graph's last point shows the running search's score while it is for the latest ply.
   const latestSearch = $derived(view ? searchAt(view.latest) : null);
   const liveScore = $derived<Score | null>(
@@ -315,7 +325,7 @@
   <main class="viewer" class:nopanel={!layout.panel} class:stream={!layout.chrome}>
     {#if layout.chrome}
       <div class="strip">
-        <BoardStrip {boards} selected={game.board} {ctx} {query} {tourId} />
+        <BoardStrip {boards} selected={game.board} {ctx} {query} {tourId} {roundId} />
         <div class="tools">
           <button
             type="button"

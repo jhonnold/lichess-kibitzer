@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
+import type { EventSummary } from '../shared/types.js';
 import {
-  archiveHash,
+  boardHref,
+  eventRoundHash,
+  isPast,
+  overviewHref,
   backHash,
   boardHash,
   homeHash,
@@ -19,7 +23,7 @@ import {
 const T = 'abcdefgh';
 
 const viewer = (board: number | null, ply: number | null = null) => ({
-  route: { page: 'viewer', tourId: null, board, ply },
+  route: { page: 'viewer', tourId: null, roundId: null, board, ply },
   params: {},
 });
 
@@ -43,7 +47,13 @@ describe('parseHash', () => {
   it('reads a ply after the Board, 0 included', () => {
     expect(parseHash('#/board/3/12')).toEqual(viewer(3, 12));
     expect(parseHash('#/board/3/0')).toEqual(viewer(3, 0));
-    expect(parseHash('#/board/3/12?chrome=0').route).toEqual({ page: 'viewer', tourId: null, board: 3, ply: 12 });
+    expect(parseHash('#/board/3/12?chrome=0').route).toEqual({
+      page: 'viewer',
+      tourId: null,
+      roundId: null,
+      board: 3,
+      ply: 12,
+    });
   });
 
   it('#/admin is the Admin page, with or without a query', () => {
@@ -53,14 +63,17 @@ describe('parseHash', () => {
 
   it('puts the query in params', () => {
     expect(parseHash('#/board/2?chrome=0&x=1')).toEqual({
-      route: { page: 'viewer', tourId: null, board: 2, ply: null },
+      route: { page: 'viewer', tourId: null, roundId: null, board: 2, ply: null },
       params: { chrome: '0', x: '1' },
     });
   });
 
   it('#/round is the overview, with or without a query; #/roundx is the default Board', () => {
-    expect(parseHash(ROUND_HASH)).toEqual({ route: { page: 'round', tourId: null }, params: {} });
-    expect(parseHash('#/round?chrome=0')).toEqual({ route: { page: 'round', tourId: null }, params: { chrome: '0' } });
+    expect(parseHash(ROUND_HASH)).toEqual({ route: { page: 'round', tourId: null, roundId: null }, params: {} });
+    expect(parseHash('#/round?chrome=0')).toEqual({
+      route: { page: 'round', tourId: null, roundId: null },
+      params: { chrome: '0' },
+    });
     expect(parseHash('#/roundx')).toEqual(viewer(null));
   });
 
@@ -81,34 +94,50 @@ describe('parseHash', () => {
       expect(parseHash(`#/archive/${bad}`).route).toEqual({ page: 'archive' });
   });
 
-  it('#/archive/T/R is that Round overview, /board/n its Viewer', () => {
-    expect(parseHash('#/archive/abcdefgh/ABCDEFG1').route).toEqual({
-      page: 'archive-round',
-      tourId: 'abcdefgh',
-      roundId: 'ABCDEFG1',
-      board: null,
-      ply: null,
+  it('#/archive/T/R[/board/n[/ply]] resolves to that Round, and redirects to #/e/T/r/R…, the query kept', () => {
+    expect(parseHash('#/archive/abcdefgh/ABCDEFG1')).toEqual({
+      route: { page: 'round', tourId: 'abcdefgh', roundId: 'ABCDEFG1' },
+      params: {},
+      redirect: '#/e/abcdefgh/r/ABCDEFG1',
     });
     expect(parseHash('#/archive/abcdefgh/ABCDEFG1/board/3?x=1')).toEqual({
-      route: { page: 'archive-round', tourId: 'abcdefgh', roundId: 'ABCDEFG1', board: 3, ply: null },
+      route: { page: 'viewer', tourId: 'abcdefgh', roundId: 'ABCDEFG1', board: 3, ply: null },
       params: { x: '1' },
+      redirect: '#/e/abcdefgh/r/ABCDEFG1/board/3?x=1',
     });
+    expect(parseHash('#/archive/abcdefgh/ABCDEFG1/board/2/0').redirect).toBe('#/e/abcdefgh/r/ABCDEFG1/board/2/0');
   });
 
-  it('archive Viewer with a ply', () => {
-    expect(parseHash('#/archive/abcdefgh/ABCDEFG1/board/2/3').route).toEqual({
-      page: 'archive-round',
-      tourId: 'abcdefgh',
+  it('#/e/T/r/R is that Round overview, /board/n[/ply] its Viewer', () => {
+    expect(parseHash(`#/e/${T}/r/ABCDEFG1`).route).toEqual({ page: 'round', tourId: T, roundId: 'ABCDEFG1' });
+    expect(parseHash(`#/e/${T}/r/ABCDEFG1/board/2/3?chrome=0`)).toEqual({
+      route: { page: 'viewer', tourId: T, roundId: 'ABCDEFG1', board: 2, ply: 3 },
+      params: { chrome: '0' },
+    });
+    for (const bad of ['r/abc', 'r/ABCDEFG1/round', 'r/ABCDEFG1/board/0', 'r/', 'r/ABCDEFG1/x'])
+      expect(parseHash(`#/e/${T}/${bad}`).route).toEqual(viewer(null).route);
+  });
+
+  it('eventRoundHash, with and without a Board; parse round-trips', () => {
+    expect(eventRoundHash(T, 'ABCDEFG1')).toBe(`#/e/${T}/r/ABCDEFG1`);
+    expect(eventRoundHash(T, 'ABCDEFG1', 2)).toBe(`#/e/${T}/r/ABCDEFG1/board/2`);
+    expect(eventRoundHash(T, 'ABCDEFG1', 3, 12)).toBe(`#/e/${T}/r/ABCDEFG1/board/3/12`);
+    expect(parseHash(eventRoundHash(T, 'ABCDEFG1', 3, 0)).route).toEqual({
+      page: 'viewer',
+      tourId: T,
       roundId: 'ABCDEFG1',
-      board: 2,
-      ply: 3,
+      board: 3,
+      ply: 0,
     });
   });
 
-  it('archiveHash, with and without a Board', () => {
-    expect(archiveHash('abcdefgh', 'ABCDEFG1')).toBe('#/archive/abcdefgh/ABCDEFG1');
-    expect(archiveHash('abcdefgh', 'ABCDEFG1', 2)).toBe('#/archive/abcdefgh/ABCDEFG1/board/2');
-    expect(archiveHash('abcdefgh', 'ABCDEFG1', 3, 12)).toBe('#/archive/abcdefgh/ABCDEFG1/board/3/12');
+  it('boardHref and overviewHref: the named Round, else the live forms', () => {
+    const named = { tourId: T, roundId: 'ABCDEFG1' };
+    expect(boardHref(named, 2, 5)).toBe(`#/e/${T}/r/ABCDEFG1/board/2/5`);
+    expect(boardHref({ tourId: T, roundId: null }, 2)).toBe(`#/e/${T}/board/2`);
+    expect(boardHref({ tourId: null, roundId: null }, 2)).toBe('#/board/2');
+    expect(overviewHref(named)).toBe(`#/e/${T}/r/ABCDEFG1`);
+    expect(overviewHref({ tourId: null, roundId: null })).toBe('#/round');
   });
 
   it('boardHash, with and without a ply', () => {
@@ -118,13 +147,19 @@ describe('parseHash', () => {
   });
 
   it('#/e/T is that Event, its default Board; /board/n[/ply] and /round too', () => {
-    const v = (board: number | null, ply: number | null = null) => ({ page: 'viewer', tourId: T, board, ply });
+    const v = (board: number | null, ply: number | null = null) => ({
+      page: 'viewer',
+      tourId: T,
+      roundId: null,
+      board,
+      ply,
+    });
     expect(parseHash(`#/e/${T}`).route).toEqual(v(null));
     expect(parseHash(`#/e/${T}/board/3`).route).toEqual(v(3));
     expect(parseHash(`#/e/${T}/board/3/0`).route).toEqual(v(3, 0));
     expect(parseHash(`#/e/${T}/board/3/12?chrome=0`)).toEqual({ route: v(3, 12), params: { chrome: '0' } });
     expect(parseHash(`#/e/${T}/round?flip=1`)).toEqual({
-      route: { page: 'round', tourId: T },
+      route: { page: 'round', tourId: T, roundId: null },
       params: { flip: '1' },
     });
   });
@@ -152,10 +187,22 @@ describe('parseHash', () => {
   });
 
   it.each([null, T])('parse(build) round-trips tourId %j (null stays the old form)', (t) => {
-    expect(parseHash(boardHash(3, 12, t)).route).toEqual({ page: 'viewer', tourId: t, board: 3, ply: 12 });
-    expect(parseHash(boardHash(3, undefined, t)).route).toEqual({ page: 'viewer', tourId: t, board: 3, ply: null });
-    expect(parseHash(roundHash(t)).route).toEqual({ page: 'round', tourId: t });
-    expect(parseHash(homeHash(t)).route).toEqual({ page: 'viewer', tourId: t, board: null, ply: null });
+    expect(parseHash(boardHash(3, 12, t)).route).toEqual({
+      page: 'viewer',
+      tourId: t,
+      roundId: null,
+      board: 3,
+      ply: 12,
+    });
+    expect(parseHash(boardHash(3, undefined, t)).route).toEqual({
+      page: 'viewer',
+      tourId: t,
+      roundId: null,
+      board: 3,
+      ply: null,
+    });
+    expect(parseHash(roundHash(t)).route).toEqual({ page: 'round', tourId: t, roundId: null });
+    expect(parseHash(homeHash(t)).route).toEqual({ page: 'viewer', tourId: t, roundId: null, board: null, ply: null });
     expect(boardHash(3, 12, t).includes('/e/')).toBe(t !== null);
   });
 });
@@ -170,7 +217,8 @@ describe('stream tour and back links', () => {
     expect(routeTour(at(`#/e/${T}/round`))).toBe(T);
     expect(routeTour(at('#/admin'))).toBeUndefined();
     expect(routeTour(at('#/archive'))).toBeUndefined();
-    expect(routeTour(at('#/archive/abcdefgh/ABCDEFG1/board/2'))).toBeUndefined();
+    expect(routeTour(at('#/archive/abcdefgh/ABCDEFG1/board/2'), true)).toBeUndefined(); // a past Round
+    expect(routeTour(at(`#/e/${T}/r/ABCDEFG1/board/2`), false)).toBe(T); // its Event's Current Round
   });
 
   it('backHash: the last Board of this stream tour, else the Event home', () => {
@@ -187,7 +235,24 @@ describe('stream tour and back links', () => {
     expect(backHash(null, T, 2)).toBe(`#/e/${T}`);
   });
 
-  it('overviewToggle: viewer -> its Event overview, round -> back, others nothing', () => {
+  it("isPast: a named Round other than its Event's Current Round, or of an Event not followed", () => {
+    const ev = { tourId: T, round: { roundId: 'CURRENT1' } } as EventSummary;
+    expect(isPast(at(`#/e/${T}/r/CURRENT1/board/2`), [ev])).toBe(false);
+    expect(isPast(at(`#/e/${T}/r/PASTRND1`), [ev])).toBe(true);
+    expect(isPast(at(`#/e/zzzzzzzz/r/CURRENT1`), [ev])).toBe(true);
+    expect(isPast(at(`#/e/${T}/board/2`), [])).toBe(false);
+    expect(isPast(at('#/admin'), [])).toBe(false);
+  });
+
+  it('backHash in a named Round: the last Board seen there, else its first Board', () => {
+    expect(backHash({ tour: T, round: 'ABCDEFG1', board: 4 }, T, 1, 'ABCDEFG1')).toBe(`#/e/${T}/r/ABCDEFG1/board/4`);
+    expect(backHash({ tour: T, round: null, board: 4 }, T, 2, 'ABCDEFG1')).toBe(`#/e/${T}/r/ABCDEFG1/board/2`);
+    expect(backHash(null, T, null, 'ABCDEFG1')).toBe(`#/e/${T}/r/ABCDEFG1/board/1`);
+    expect(backHash({ tour: T, round: 'ABCDEFG1', board: 4 }, T)).toBe(`#/e/${T}`); // a live page: not that Board
+  });
+
+  it('overviewToggle: viewer -> its Round overview, round -> back, others nothing', () => {
+    expect(overviewToggle(at(`#/e/${T}/r/ABCDEFG1/board/2`), '', '?q=1')).toBe(`#/e/${T}/r/ABCDEFG1?q=1`);
     const back = `#/e/${T}/board/2?q=1`;
     expect(overviewToggle(at(`#/e/${T}/board/2`), back, '?q=1')).toBe(`#/e/${T}/round?q=1`);
     expect(overviewToggle(at('#/board/2'), '#/board/2?q=1', '?q=1')).toBe('#/round?q=1');
@@ -220,12 +285,16 @@ describe('layoutOf', () => {
 describe('navLinks', () => {
   const at = (hash: string) => parseHash(hash).route;
 
-  it('puts each route in its section; an archived Round is in the Archive', () => {
-    expect(
-      ['#/', '#/board/3/12', '#/round', '#/archive', '#/archive/abcdefgh/ABCDEFGH/board/2', '#/admin'].map((h) =>
-        tabOf(at(h)),
-      ),
-    ).toEqual(['board', 'board', 'round', 'archive', 'archive', 'admin']);
+  it('puts each route in its section; a past Round is in the Archive', () => {
+    expect(['#/', '#/board/3/12', '#/round', '#/archive', '#/admin'].map((h) => tabOf(at(h)))).toEqual([
+      'board',
+      'board',
+      'round',
+      'archive',
+      'admin',
+    ]);
+    expect(tabOf(at(`#/e/${T}/r/ABCDEFGH/board/2`), true)).toBe('archive');
+    expect(tabOf(at(`#/e/${T}/r/ABCDEFGH/board/2`), false)).toBe('board');
   });
 
   it('marks the current section and keeps the streaming params on Board and Round only', () => {

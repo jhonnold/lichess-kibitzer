@@ -5,7 +5,7 @@
   import { boardIndex, formatPasses } from '$shared/admin-form';
   import { formatNodes } from '$shared/passes';
   import { formatLine } from '$lib/format';
-  import { archiveHash, boardHash } from '$shared/route';
+  import { boardHash, eventRoundHash } from '$shared/route';
 
   type Props = {
     status: AdminStatus;
@@ -69,10 +69,10 @@
       return p === null ? [] : [`${label} ply ${p}`];
     }).join(' · '),
   );
-  /** The Board in the Viewer: live while its Round is its Event's Current Round, else in the Archive. */
+  /** The Board in the Viewer: live while its Round is its Event's Current Round, else as a past Round. */
   const deepHref = (d: AdminStatus['deep'][number]) => {
     const current = status.events.some((e) => e.round?.tourId === d.tourId && e.round.roundId === d.roundId);
-    return current ? boardHash(d.board, undefined, d.tourId) : archiveHash(d.tourId, d.roundId, d.board);
+    return current ? boardHash(d.board, undefined, d.tourId) : eventRoundHash(d.tourId, d.roundId, d.board);
   };
   const roundName = (d: AdminStatus['deep'][number]) =>
     status.events.find((e) => e.round?.tourId === d.tourId && e.round.roundId === d.roundId)?.round?.name ??
