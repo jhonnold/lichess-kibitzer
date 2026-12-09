@@ -1,4 +1,4 @@
-import type { Board, QueueView, Round, Snapshot } from './types.js';
+import type { Board, QueueView, Result, Round, Snapshot } from './types.js';
 
 /** Lichess game, round and tournament ids. Checked before an id from a URL reaches a file path. */
 export const LICHESS_ID = /^[A-Za-z0-9]{8}$/;
@@ -21,6 +21,7 @@ export interface ArchiveRound {
   startsAt: number | null;
   boards: number;
   outcomes: Outcomes;
+  game?: { white: string; black: string; result: Result }; // a 1-Board Round: its game
 }
 export interface ArchiveEvent {
   tourId: string;
@@ -40,6 +41,9 @@ export function roundMeta(r: Round): RoundMeta {
     startsAt: r.startsAt,
     boards: r.boards.length,
     outcomes,
+    ...(r.boards.length === 1
+      ? { game: { white: r.boards[0].white.name, black: r.boards[0].black.name, result: r.boards[0].result } }
+      : {}),
   };
 }
 

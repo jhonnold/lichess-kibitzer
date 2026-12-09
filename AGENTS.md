@@ -36,16 +36,17 @@ Gate before commit: `npm run lint && npm run check && npm test && npm run build`
 | HTTP routes (SSE `/api/events`, `/api/admin/*`), boot wiring | `src/routes/`, `src/app.ts` (createApp), `src/server.ts` (startServer) |
 | Top-level test (replay source + fake engine, several Boards, over SSE) | `test/e2e.test.ts` |
 | Frontend entry, router | `web/src/main.ts`, `web/src/App.svelte` |
-| App shell and navigation (app bar ≥700px, phone tab bar <700px; breakpoints 1100 / 700) | `web/src/App.svelte`, `web/src/components/AppBar.svelte`, `web/src/components/TabBar.svelte`, `navLinks` in `shared/route.ts` |
-| Pages | `web/src/pages/` (Viewer, Overview, Archive, Admin, Events) |
-| Events page (landing list when several Events are followed), Event switcher | `web/src/pages/Events.svelte`, `web/src/components/AppBar.svelte` |
+| App shell and navigation (top bar with "Live now" menu ≥700px, Event header with Round picker, Overview / Game tabs and the games row; phone tab bar <700px; breakpoints 1100 / 700) | `web/src/App.svelte`, `web/src/components/NavBar.svelte`, `web/src/components/EventHeader.svelte`, `web/src/components/RoundPicker.svelte`, `web/src/components/TabBar.svelte`, `navLinks` in `shared/route.ts` |
+| Pages | `web/src/pages/` (Viewer, Overview, Admin, Events) |
+| Events page (home: followed Events with their first games, past Events), "Live now" menu, Round picker options, prev/next game | `web/src/pages/Events.svelte`, `shared/events.ts` (`homeGroups`, `liveMenu`, `roundOptions`, `prevNextGame`), `EventSummary.top` built in `src/site-state.ts` |
+| Viewer preferences (flip, arrows; header buttons and `f` / `a`) | `web/src/lib/prefs.svelte.ts` |
 | Viewer SSE state (pure reducer, EventSource store) | `shared/live.ts`, `web/src/lib/live.svelte.ts` |
 | Viewer pure helpers (replay/PV end, legal dests, ticking clocks, Lichess link); eval graph (pawn scale, series, ticks, readout) | `shared/viewer.ts`, `shared/graph.ts`, `web/src/components/EvalGraph.svelte` |
 | Material difference | `shared/material.ts` |
 | Engine arrows (best/good/inaccuracy, no labels; eval tags per square with `?arrows=evals`) | `shared/arrows.ts`, `web/src/components/Board.svelte` |
 | Round overview (tile view-model, page, tile) | `shared/overview.ts`, `web/src/pages/Overview.svelte`, `web/src/components/BoardTile.svelte` |
 | Cursor (step/jump/own moves/follow-live, pure) | `shared/cursor.ts` |
-| Archive (list + Round routes, store listing; page, client store, shared types) | `src/routes/archive.ts`, `src/store.ts`, `shared/archive.ts`, `web/src/pages/Archive.svelte`, `web/src/lib/archive.svelte.ts` |
+| Archive (index + Round routes, store listing; past Round and index client stores, shared types) | `src/routes/archive.ts`, `src/store.ts`, `shared/archive.ts`, `web/src/lib/archive.svelte.ts` |
 | Viewer components, tokens | `web/src/components/`, `web/src/styles/tokens.css` |
 | Admin page (API helper, UCI options form helpers), per-Event section | `web/src/pages/Admin.svelte`, `web/src/components/AdminEvent.svelte`, `web/src/lib/admin-api.ts`, `shared/engine-form.ts` |
 | Shared pure logic (accuracy, marks) | `shared/` |

@@ -56,8 +56,23 @@ export class ArchiveStore implements SnapSource {
   }
 }
 
-export async function fetchArchive(): Promise<ArchiveEvent[]> {
-  const res = await fetch('/api/archive');
-  if (!res.ok) throw new Error(`Archive request failed (${res.status})`);
-  return (await res.json()) as ArchiveEvent[];
+/** The archive index (every archived Round, by Event): the Events page and the Round picker. Fetched again whenever
+ *  `key` changes (some Event's Current Round moved on, so a Round was archived). A failed fetch keeps the last list. */
+export class IndexStore {
+  events = $state.raw<ArchiveEvent[] | null>(null);
+  #key: string | null = null;
+  load(key: string): void {
+    if (key === this.#key) return;
+    this.#key = key;
+    fetch('/api/archive')
+      .then(async (res) => (res.ok ? ((await res.json()) as ArchiveEvent[]) : null))
+      .catch(() => null)
+      .then((e) => {
+        if (e && this.#key === key) this.events = e;
+      });
+  }
+  /** The archived Rounds of one Event. */
+  of(tourId: string | null): ArchiveEvent | null {
+    return this.events?.find((e) => e.tourId === tourId) ?? null;
+  }
 }

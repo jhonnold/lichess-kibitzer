@@ -6,7 +6,8 @@ Round, Tracks the top N Boards of each Round, and one UCI engine (default Berser
 to a newer position is paused, not thrown away, and resumed later. Viewers get ticking clocks, eval bar and graph, MultiPV lines with
 engine arrows, move marks, accuracy and the opening name, streamed over SSE. A Cursor steps through the game and
 branches into own moves; an overview shows every Board, Tracked ones first. Adding an Event imports its past Rounds
-(every Board, no analysis) into the Archive, where finished Rounds stay. An Admin can ask for deep analysis of any
+(every Board, no analysis) into the Archive, where finished Rounds stay: the Round picker of each Event lists them, and
+the Events page lists the Events no longer followed. An Admin can ask for deep analysis of any
 finished Board, current or archived: a 100M-node search of every position, last one first, on its own pair of engine
 processes, alongside live analysis.
 
@@ -14,12 +15,12 @@ processes, alongside live analysis.
 
 | URL | Page |
 |-----|------|
-| `#/` | The Events page when several Events are followed, else the Primary Event's lowest-numbered Tracked Board |
+| `#/` | The Events page: the followed Events with their first games, then past Events (with `?chrome=0`: the Primary Event's lowest-numbered Tracked Board) |
 | `#/e/<tourId>` | That Event's lowest-numbered Tracked Board |
 | `#/e/<tourId>/board/n[/ply]` | Board n of that Event; `ply` opens with the Cursor on that ply |
 | `#/e/<tourId>/round` | Overview of that Event's Current Round: Tracked Boards, then the others |
 | `#/board/n[/ply]`, `#/round` | The same for the Primary Event (old links keep working) |
-| `#/archive` | Archived Rounds |
+| `#/archive` | Old form: redirects to `#/` |
 | `#/e/T/r/R[/board/n[/ply]]` | Round R of Event T, live or past: overview, or a Board (and ply) |
 | `#/archive/T/R[/board/n[/ply]]` | Old form: redirects to `#/e/T/r/R[…]` |
 | `#/admin` | Admin (password) |
@@ -29,7 +30,7 @@ Tracked boards default to 8 shared by the registered Events.
 
 The Cursor updates the address bar without adding history entries, so the URL is always a link to the move on
 screen; following live keeps it clean. Keys: `←` `→` step, `Home` first position, `End` back to live, `a` arrows,
-`f` flip the board, `o` overview.
+`f` flip the board, `o` overview ⇄ game, `[` `]` previous / next game.
 
 Streaming layout, as `?` params after the route (for example an OBS browser source,
 `https://host/#/board/1?chrome=0&bg=transparent`). They are kept by Cursor URL updates and Board links.

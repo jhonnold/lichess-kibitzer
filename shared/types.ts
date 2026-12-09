@@ -167,11 +167,24 @@ export interface EventSummary {
   round: { roundId: string; name: string; startsAt: number | null } | null; // Current Round
   live: boolean; // a Tracked Board of the Current Round is being played (boardState 'live'); false = upcoming, over, or no Round
   tracked: number; // Tracked boards of the Current Round
+  boards: number; // every Board of the Current Round (0 with no Round)
+  top: TopBoard[]; // the first Tracked Boards of the Current Round (up to TOP_BOARDS), in board order
   // The Follower's last poll; both absent until its first one. next: the Round after the Current Round (with none:
   // the Round it waits for); finished: every Round of the Event is finished.
   next?: { name: string; startsAt: number | null } | null;
   finished?: boolean;
 }
+
+/** A Board as the Events page lists it: its latest ply and that ply's (or the last earlier) stored score. */
+export interface TopBoard {
+  board: number;
+  white: string;
+  black: string;
+  result: Result;
+  ply: number; // plies.length - 1
+  score: Score | null;
+}
+export const TOP_BOARDS = 3;
 
 /** Round in a Snapshot carries every Board, Tracked or not. */
 export interface Snapshot {

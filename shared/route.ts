@@ -3,18 +3,17 @@ import type { EventSummary } from './types.js';
 
 /**
  * Parsed location.hash. `ply` is a deep link to a move (`#/board/3/12`). `tourId` null (no `/e/T`) = the Primary,
- * whichever it is: OBS sources sit on `#/board/n`, `#/round` and `#/`. `roundId`: a Round named in the hash
+ * whichever it is: OBS sources sit on `#/board/n`, `#/round` and `#/?chrome=0`. `roundId`: a Round named in the hash
  * (`#/e/T/r/R…`; only with a tourId), live or past (see isPast); null = the Event's Current Round, whichever it is.
  */
 export type Route =
   | { page: 'viewer'; tourId: string | null; roundId: string | null; board: number | null; ply: number | null }
   | { page: 'round'; tourId: string | null; roundId: string | null }
-  | { page: 'events' } // the Events list: never parsed, only from resolveRoute
-  | { page: 'admin' }
-  | { page: 'archive' };
+  | { page: 'events' } // the home page: bare `#/` (and anything unrecognised), except under ?chrome=0
+  | { page: 'admin' };
 
 /** params: the query inside the hash (`#/board/2?chrome=0` → { chrome: '0' }). redirect: the hash to replace an old
- *  form with (`#/archive/T/R…` → `#/e/T/r/R…`, the query kept). */
+ *  form with (`#/archive/T/R…` → `#/e/T/r/R…`, `#/archive` → `#/`; the query kept). */
 export interface ParsedHash {
   route: Route;
   params: Record<string, string>;
@@ -25,8 +24,18 @@ const BOARD = String.raw`\/board\/([1-9]\d*)(?:\/(0|[1-9]\d*))?`;
 const num = (s: string | undefined) => (s ? Number(s) : null);
 const PRIMARY = { page: 'viewer', tourId: null, roundId: null, board: null, ply: null } as const;
 
-/** Anything unrecognised is the Viewer's default Board (under /archive: the Archive list). */
+/**
+ * Bare `#/` and anything unrecognised is the Events page, except with ?chrome=0: OBS sources sit on `#/?chrome=0`, the
+ * Primary's default Board.
+ */
 export function parseHash(hash: string): ParsedHash {
+  const p = parseRoute(hash);
+  const r = p.route;
+  const bare = r.page === 'viewer' && r.tourId === null && r.roundId === null && r.board === null && r.ply === null;
+  return bare && p.params.chrome !== '0' ? { ...p, route: { page: 'events' } } : p;
+}
+
+function parseRoute(hash: string): ParsedHash {
   const [path, ...rest] = hash.replace(/^#/, '').split('?');
   const query = rest.length ? `?${rest.join('?')}` : '';
   const params = Object.fromEntries(new URLSearchParams(rest.join('?')));
@@ -51,7 +60,7 @@ export function parseHash(hash: string): ParsedHash {
         redirect: eventRoundHash(tourId, roundId, board ?? undefined, ply ?? undefined) + query,
       };
     }
-    return { route: { page: 'archive' }, params };
+    return { route: PRIMARY, params, redirect: `#/${query}` };
   }
   const m = new RegExp(String.raw`^${BOARD}$`).exec(path);
   return { route: { ...PRIMARY, board: num(m?.[1]), ply: num(m?.[2]) }, params };
@@ -63,17 +72,6 @@ export function isPast(route: Route, events: readonly EventSummary[]): boolean {
   if ((route.page !== 'viewer' && route.page !== 'round') || route.roundId === null) return false;
   const { tourId, roundId } = route;
   return !events.some((e) => e.tourId === tourId && e.round?.roundId === roundId);
-}
-
-/**
- * The route to render: bare `#/` is the Events list when more than one Event is registered, unless the hash says
- * ?chrome=0 (OBS sources sit on `#/?chrome=0` and stay on the Primary). `list`: the decision latched for this
- * navigation (null = not decided yet: fall back to `events`), so an Event added later does not swap a Viewer for the list.
- */
-export function resolveRoute(p: ParsedHash, events: number, list: boolean | null = null): Route {
-  const r = p.route;
-  const bare = r.page === 'viewer' && r.tourId === null && r.roundId === null && r.board === null && r.ply === null;
-  return bare && (list ?? events > 1) && p.params.chrome !== '0' ? { page: 'events' } : r;
 }
 
 const plyPart = (ply?: number) => (ply === undefined ? '' : `/${ply}`);
@@ -116,9 +114,9 @@ export interface LastBoard {
   board: number | null;
 }
 /**
- * `back` target (Board tab, `o` from the overview) for a page at `at`: the last Board if seen there, else the Event's
- * home; in a named Round (at.round), its `first` Board. The Primary's home is bare `#/`, which is the Events list when
- * several Events are followed: `first` (a Board of the Primary, given only then) makes it a Board link instead.
+ * `back` target (Game tab, `o` from the overview) for a page at `at`: the last Board if seen there, else the Event's
+ * home; in a named Round (at.round), its `first` Board. The Primary's home is bare `#/`, the Events page: there it is
+ * its `first` Board (1 when not known).
  */
 export function backHash(
   last: LastBoard | null,
@@ -128,11 +126,7 @@ export function backHash(
 ): string {
   const seen = last && last.tour === tour && (last.round ?? null) === round && last.board !== null ? last.board : null;
   if (round !== null && tour !== null) return eventRoundHash(tour, round, seen ?? first ?? 1);
-  return seen !== null
-    ? boardHash(seen, undefined, tour)
-    : tour === null && first !== null
-      ? boardHash(first)
-      : homeHash(tour);
+  return seen !== null ? boardHash(seen, undefined, tour) : tour === null ? boardHash(first ?? 1) : homeHash(tour);
 }
 /** `o`: viewer -> its Round's overview; round -> back (it already has the query); else null. */
 export function overviewToggle(route: Route, back: string, query: string): string | null {
@@ -140,7 +134,6 @@ export function overviewToggle(route: Route, back: string, query: string): strin
   if (route.page === 'round') return back;
   return null;
 }
-export const ARCHIVE_HASH = '#/archive';
 
 /** Engine arrows: off, on (shade only), or on with eval tags on their destination squares. */
 export type ArrowsMode = 'off' | 'on' | 'evals';
@@ -165,8 +158,8 @@ export function layoutOf(params: Record<string, string>): Layout {
   };
 }
 
-/** The top-level sections: the app bar's tabs (≥700px) and the phone tab bar. */
-export type Tab = 'events' | 'board' | 'round' | 'archive' | 'admin';
+/** The top-level sections: the Event header's Overview / Game tabs (≥700px) and the phone tab bar. */
+export type Tab = 'events' | 'round' | 'board' | 'admin';
 export interface NavLink {
   tab: Tab;
   label: string;
@@ -176,30 +169,19 @@ export interface NavLink {
 }
 export const ADMIN_HASH = '#/admin';
 
-/** Which section a route belongs to: a past Round (`past`: isPast of the route) is in the Archive. */
-export function tabOf(route: Route, past = false): Tab {
-  if (past) return 'archive';
-  if (route.page === 'viewer') return 'board';
-  return route.page;
-}
+/** Which section a route belongs to. */
+export const tabOf = (route: Route): Tab => (route.page === 'viewer' ? 'board' : route.page);
 
 /** Switcher target for Event `tourId`: the round page stays on the round page, anything else goes to its home. */
 export const switchHref = (route: Route, tourId: string, query: string): string =>
   (route.page === 'round' ? roundHash(tourId) : homeHash(tourId)) + query;
 
 /**
- * Links to each section. board: the live Viewer hash to go back to (the last Board seen). Events (only when `multi`:
- * more than one Event), Board and Round keep the streaming params (query); Archive and Admin drop them.
+ * Links to each section: Events, Overview (`overview`: the Round's overview), Game (`game`: the Board to go back to,
+ * the last one seen) and Admin. Both given hashes carry the streaming params (query); Events keeps them, Admin drops them.
  */
-export function navLinks(
-  route: Route,
-  board: string,
-  query: string,
-  tourId: string | null = null,
-  multi = false,
-  past = false,
-): NavLink[] {
-  const at = tabOf(route, past);
+export function navLinks(route: Route, game: string, overview: string, query: string): NavLink[] {
+  const at = tabOf(route);
   const link = (tab: Tab, label: string, href: string, key?: string): NavLink => ({
     tab,
     label,
@@ -208,10 +190,9 @@ export function navLinks(
     current: tab === at,
   });
   return [
-    ...(multi ? [link('events', 'Events', homeHash(null) + query)] : []),
-    link('board', 'Board', board),
-    link('round', 'Round', roundHash(tourId) + query, 'o'),
-    link('archive', 'Archive', ARCHIVE_HASH),
+    link('events', 'Events', `#/${query}`),
+    link('round', 'Overview', overview, 'o'),
+    link('board', 'Game', game, 'o'),
     link('admin', 'Admin', ADMIN_HASH),
   ];
 }

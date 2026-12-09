@@ -44,6 +44,17 @@ describe('roundMeta', () => {
       outcomes: { finished: 1, unfinished: 1, notPlayed: 2 },
     });
   });
+  it('a 1-Board Round carries its game (names and result)', () => {
+    const r = {
+      tourId: 'T',
+      roundId: 'R',
+      name: 'Game 9',
+      eventName: 'E',
+      startsAt: null,
+      boards: [{ white: { name: 'Gukesh D' }, black: { name: 'Sindarov, J' }, result: '1/2-1/2', plies: [{}, {}] }],
+    } as Round;
+    expect(roundMeta(r).game).toEqual({ white: 'Gukesh D', black: 'Sindarov, J', result: '1/2-1/2' });
+  });
 });
 
 describe('archiveIndex', () => {

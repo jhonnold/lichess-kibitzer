@@ -4,32 +4,31 @@
   import Admin from './pages/Admin.svelte';
   import Overview from './pages/Overview.svelte';
   import Events from './pages/Events.svelte';
-  import Archive from './pages/Archive.svelte';
-  import AppBar from './components/AppBar.svelte';
+  import EventHeader from './components/EventHeader.svelte';
+  import NavBar from './components/NavBar.svelte';
   import TabBar from './components/TabBar.svelte';
-  import { ArchiveStore } from '$lib/archive.svelte';
+  import { ArchiveStore, IndexStore } from '$lib/archive.svelte';
   import { LiveStore } from '$lib/live.svelte';
   import { deepInRound } from '$shared/archive';
-  import { unknownTour } from '$shared/events';
+  import { roundOptions, unknownTour } from '$shared/events';
   import {
-    ARCHIVE_HASH,
     backHash,
-    eventRoundHash,
     homeHash,
     isPast,
     layoutOf,
     navLinks,
+    overviewHref,
     overviewToggle,
     parseHash,
     refOf,
-    resolveRoute,
+    roundHash,
     routeTour,
     switchHref,
     type LastBoard,
   } from '$shared/route';
-  import { adminTitle, archiveTitle, eventsTitle, overviewTitle } from '$shared/title';
+  import { adminTitle, eventsTitle, overviewTitle } from '$shared/title';
   import type { Board } from '$shared/types';
-  import { boardState, selectedBoard } from '$shared/viewer';
+  import { lichessUrl, selectedBoard } from '$shared/viewer';
 
   const DEEP_REFETCH_MS = 15_000;
 
@@ -44,18 +43,7 @@
     hash = to;
   });
   const store = new LiveStore();
-  // Bare `#/` is the Events list once more than one Event is registered (see resolveRoute).
-  // The list-or-Viewer choice for bare `#/` is made once per navigation, at the first snapshot: an Event added or
-  // removed later must not swap the screen under a Viewer.
-  let nav = $state(0);
-  let latched: { nav: number; list: boolean } | null = null;
-  const route = $derived.by(() => {
-    const n = store.events.length;
-    if (latched && latched.nav !== nav) latched = null;
-    if (!latched && n > 0) latched = { nav, list: n > 1 };
-    return resolveRoute(parsed, n, latched?.list ?? null);
-  });
-  const multi = $derived(store.events.length > 1);
+  const route = $derived(parsed.route);
   // Streaming params (`?chrome=0&…`): kept verbatim by every link and URL update.
   const layout = $derived(layoutOf(parsed.params));
   const query = $derived(hash.includes('?') ? hash.slice(hash.indexOf('?')) : '');
@@ -63,6 +51,12 @@
     document.documentElement.classList.toggle('transparent', layout.transparent);
   });
   const archive = new ArchiveStore(() => store.snap); // the stream's Queue is site-wide: it has every deep request
+  // The archive index (Events page, Round picker), fetched again whenever an Event's Current Round changes.
+  const index = new IndexStore();
+  const indexKey = $derived(store.events.map((e) => `${e.tourId}/${e.round?.roundId ?? ''}`).join(','));
+  $effect(() => {
+    if (store.snap) index.load(indexKey);
+  });
 
   // A named Round (`#/e/T/r/R…`) is live when it is its Event's Current Round, else past (from the Archive). Which one
   // is known from the first snapshot (the Event list is site-wide); until then the page waits.
@@ -97,13 +91,17 @@
     if (route.page === 'viewer') last = { tour: route.tourId, round: route.roundId, board: route.board };
   });
   // Where `o` returns to from the overview: the last Board seen in this Event (or named Round), else its default Board
-  // (the first Tracked one; board 1 may be untracked).
+  // (the first Tracked one; board 1 may be untracked). The Primary's home is the Events page: its first Tracked Board.
+  // From the Events page the Game and Overview links open the Primary.
   const firstBoard = (boards: readonly Board[] = []) => selectedBoard(boards, null)?.board ?? 1;
+  const primary = $derived(store.events.find((e) => e.primary) ?? null);
+  const navTour = $derived(route.page === 'events' ? null : tour);
   const back = $derived(
     (named && at
       ? backHash(last, at.tourId, firstBoard(shown.snap?.round?.boards), at.roundId)
-      : backHash(last, tour, multi && ready ? firstBoard(store.snap?.round?.boards) : null)) + query,
+      : backHash(last, navTour, navTour === null ? (primary?.top[0]?.board ?? null) : null)) + query,
   );
+  const overview = $derived(overviewHref(at ?? { tourId: navTour, roundId: null }) + query);
 
   // The past Round on screen: one fetch per Round; every Board, with its analysis as of the swap (none: imported).
   $effect(() => {
@@ -121,26 +119,46 @@
     };
   });
 
-  // Navigation (hidden under ?chrome=0): the sections, and what is on screen.
-  const links = $derived(navLinks(route, back, query, tour, multi, past));
-  const here = $derived(
-    route.page === 'events'
-      ? { kind: 'live' as const, event: null, round: null, live: false }
-      : past && at?.tourId && at.roundId
-        ? {
-            kind: 'archived' as const,
-            event: archive.snap?.event?.name ?? null,
-            round: archive.snap?.round?.name ?? null,
-            roundHref: eventRoundHash(at.tourId, at.roundId) + query,
-            board: route.page === 'viewer' ? route.board : null,
-          }
-        : {
-            kind: 'live' as const,
-            event: store.snap?.event?.name ?? null,
-            round: store.snap?.round?.name ?? null,
-            live: !!store.snap?.round?.boards.some((b) => b.tracked && boardState(b) === 'live'), // as EventSummary.live
-          },
-  );
+  // Navigation (hidden under ?chrome=0): the sections (phone tab bar), and the Event header of an Event page.
+  const links = $derived(navLinks(route, back, overview, query));
+  // The Event on screen: the route's, else (the Primary's forms) the stream's.
+  const eventId = $derived(at?.tourId ?? (ready ? (store.snap?.event?.tourId ?? null) : null));
+  const summary = $derived(store.events.find((e) => e.tourId === eventId) ?? null);
+  const header = $derived.by(() => {
+    if (!at || !eventId || (!past && (!ready || notFollowed))) return null;
+    const snap = shown.snap;
+    const game = route.page === 'viewer';
+    const boards = snap?.round?.boards ?? [];
+    const sel = game ? selectedBoard(boards, route.board) : null;
+    return {
+      event: snap?.event?.name ?? summary?.name ?? index.of(eventId)?.name ?? null,
+      round: snap?.round?.name ?? null,
+      // LIVE while a Tracked game is played; FINISHED for a past Round, or a Current Round whose every game has a result
+      chip:
+        past || (!summary?.live && boards.length > 0 && boards.every((b) => b.result !== '*'))
+          ? ('finished' as const)
+          : summary?.live
+            ? ('live' as const)
+            : null,
+      options: roundOptions(eventId, summary, index.of(eventId), past ? at.roundId : null, game),
+      liveLink:
+        past && summary?.live && summary.round
+          ? { text: `${summary.round.name} is live →`, href: (game ? homeHash(eventId) : roundHash(eventId)) + query }
+          : null,
+      view: route.page === 'viewer' ? ('board' as const) : ('round' as const),
+      row:
+        sel && snap?.round
+          ? {
+              boards,
+              selected: sel.board,
+              ctx: past ? { tourId: eventId, roundId: at.roundId! } : null,
+              tourId: route.page === 'viewer' ? route.tourId : null,
+              roundId: route.page === 'viewer' ? route.roundId : null,
+              lichess: lichessUrl(snap.round.roundId, sel.id),
+            }
+          : null,
+    };
+  });
 
   // Tab titles; the Viewer sets its own (it has the game and its eval).
   $effect(() => {
@@ -150,16 +168,11 @@
         ? eventsTitle()
         : route.page === 'admin'
           ? adminTitle()
-          : route.page === 'archive'
-            ? archiveTitle()
-            : overviewTitle(shown.snap?.round?.name ?? null, shown.snap?.event?.name ?? null);
+          : overviewTitle(shown.snap?.round?.name ?? null, shown.snap?.event?.name ?? null);
   });
 
   onMount(() => {
-    const onHashChange = () => {
-      hash = location.hash;
-      nav++; // also when the hash text is unchanged: the Viewer's replaceState does not update `hash`
-    };
+    const onHashChange = () => (hash = location.hash);
     window.addEventListener('hashchange', onHashChange);
     return () => window.removeEventListener('hashchange', onHashChange);
   });
@@ -185,29 +198,31 @@
 
 <div class="app">
   {#if layout.chrome}
-    <AppBar
-      {links}
-      {here}
+    <NavBar
+      page={route.page === 'events' || route.page === 'admin' ? route.page : 'event'}
+      events={store.events}
+      current={eventId}
       stream={store.snap?.stream ?? null}
       connected={store.connected}
-      events={store.events}
-      current={store.snap?.event?.tourId ?? null}
+      {query}
       switchTo={(t) => switchHref(route, t, query)}
-      showSwitch={multi && route.page !== 'events'}
     />
+    {#if header}
+      <EventHeader {...header} {overview} game={back} {layout} {query} />
+    {/if}
   {/if}
   <div class="page">
     {#if route.page === 'admin'}
       <Admin {store} />
     {:else if route.page === 'events'}
-      <Events {store} {query} />
+      <Events {store} {index} {query} />
     {:else if route.page === 'round' || route.page === 'viewer'}
       {#if named && !known}
         <main class="message">Connecting…</main>
       {:else if past && at?.tourId && at.roundId}
         {@const ctx = { tourId: at.tourId, roundId: at.roundId }}
         {#if archive.error}
-          <main class="message"><p>{archive.error} · <a href={ARCHIVE_HASH}>Archive</a></p></main>
+          <main class="message"><p>{archive.error} · <a href={`#/${query}`}>Events</a></p></main>
         {:else if route.page === 'round'}
           <Overview store={archive} {ctx} {layout} {query} />
         {:else}
@@ -220,8 +235,7 @@
           {:else if notFollowed}
             <main class="message">
               <p>
-                This Event is not followed · <a href={homeHash(null) + query}>Live</a> ·
-                <a href={ARCHIVE_HASH}>Archive</a>
+                This Event is not followed · <a href={`#/${query}`}>Events</a>
               </p>
             </main>
           {:else if route.page === 'round'}
@@ -239,8 +253,6 @@
           {/if}
         {/key}
       {/if}
-    {:else if route.page === 'archive'}
-      <Archive />
     {/if}
   </div>
   {#if layout.chrome}<TabBar {links} />{/if}

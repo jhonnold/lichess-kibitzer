@@ -159,6 +159,9 @@ export function shortName(name: string): string {
   return words.findLast((w) => !/^\p{L}\.?$/u.test(w)) ?? words.at(-1) ?? n;
 }
 
+/** 'Gukesh–Sindarov': both short names, joined by an en dash. */
+export const pairingOf = (white: string, black: string): string => `${shortName(white)}–${shortName(black)}`;
+
 /** The game's page on Lichess (303 to the slugged URL). */
 export const lichessUrl = (roundId: string, gameId: string): string =>
   `https://lichess.org/broadcast/-/-/${roundId}/${gameId}`;

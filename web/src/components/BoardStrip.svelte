@@ -1,6 +1,7 @@
 <script lang="ts">
   import { MARK_GLYPH, latestMark } from '$shared/analysis';
   import type { ArchiveCtx } from '$shared/archive';
+  import { gameOrder } from '$shared/events';
   import { boardHref } from '$shared/route';
   import type { Board } from '$shared/types';
   import { archivedResult, boardState, formatResult, shortName } from '$shared/viewer';
@@ -17,7 +18,7 @@
   const href = (n: number) => boardHref({ tourId: ctx?.tourId ?? tourId, roundId: ctx?.roundId ?? roundId }, n) + query;
   // Every Board: the Tracked ones first, then the others (dimmed, unless none is Tracked: an imported Round), each part
   // in board order.
-  const ordered = $derived([...boards.filter((b) => b.tracked), ...boards.filter((b) => !b.tracked)]);
+  const ordered = $derived(gameOrder(boards));
   const dim = $derived(boards.some((b) => b.tracked));
 
   // Keep the selected Board in view inside the strip (it scrolls; the page around it does not move).
@@ -59,17 +60,19 @@
 </nav>
 
 <style>
-  /* Desktop: wraps, at most two rows, then scrolls (a Round can have 100+ Boards). */
+  /* One row that scrolls sideways (a Round can have 100+ Boards); ◀ ▶ and [ ] step through it. */
   nav {
     display: flex;
-    flex-wrap: wrap;
+    flex: 1;
     gap: 6px;
     min-width: 0;
-    max-height: calc(2 * 32px + 6px);
-    overflow-y: auto;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
   }
   a {
     display: inline-flex;
+    flex: none;
     align-items: center;
     gap: 8px;
     min-width: 0;
@@ -77,7 +80,7 @@
     padding: 0 12px;
     border: 1px solid var(--line);
     border-radius: var(--radiusS);
-    background: var(--surface2);
+    background: var(--bg);
     color: var(--text);
     font-size: 13px;
     text-decoration: none;
@@ -123,19 +126,5 @@
   }
   .blunder {
     color: var(--blunder);
-  }
-  /* Below desktop: one row that scrolls sideways. */
-  @media (max-width: 1099px) {
-    nav {
-      flex-wrap: nowrap;
-      max-height: none;
-      overflow-x: auto;
-      overflow-y: hidden;
-      scrollbar-width: none;
-    }
-    a {
-      flex: none;
-      min-height: 36px;
-    }
   }
 </style>
