@@ -168,6 +168,7 @@ export interface EventSummary {
   live: boolean; // a Tracked Board of the Current Round is being played (boardState 'live'); false = upcoming, over, or no Round
   tracked: number; // Tracked boards of the Current Round
   boards: number; // every Board of the Current Round (0 with no Round)
+  done: boolean; // every Board of the Current Round has a result (false with no Round or no Boards)
   top: TopBoard[]; // the first Tracked Boards of the Current Round (up to TOP_BOARDS), in board order
   // The Follower's last poll; both absent until its first one. next: the Round after the Current Round (with none:
   // the Round it waits for); finished: every Round of the Event is finished.

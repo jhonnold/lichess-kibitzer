@@ -136,11 +136,7 @@
       round: snap?.round?.name ?? null,
       // LIVE while a Tracked game is played; FINISHED for a past Round, or a Current Round whose every game has a result
       chip:
-        past || (!summary?.live && boards.length > 0 && boards.every((b) => b.result !== '*'))
-          ? ('finished' as const)
-          : summary?.live
-            ? ('live' as const)
-            : null,
+        past || (!summary?.live && summary?.done) ? ('finished' as const) : summary?.live ? ('live' as const) : null,
       options: roundOptions(eventId, summary, index.of(eventId), past ? at.roundId : null, game),
       liveLink:
         past && summary?.live && summary.round

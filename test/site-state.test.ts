@@ -263,8 +263,28 @@ describe('SiteState', () => {
     const a = site.addEvent(ev(1), 2);
     site.addEvent(ev(2), 5);
     expect(site.summaries()).toEqual([
-      { tourId: 'T1', name: 'Event 1', primary: true, round: null, live: false, tracked: 0, boards: 0, top: [] },
-      { tourId: 'T2', name: 'Event 2', primary: false, round: null, live: false, tracked: 0, boards: 0, top: [] },
+      {
+        tourId: 'T1',
+        name: 'Event 1',
+        primary: true,
+        round: null,
+        live: false,
+        tracked: 0,
+        boards: 0,
+        done: false,
+        top: [],
+      },
+      {
+        tourId: 'T2',
+        name: 'Event 2',
+        primary: false,
+        round: null,
+        live: false,
+        tracked: 0,
+        boards: 0,
+        done: false,
+        top: [],
+      },
     ]);
     a.startRound(info('T1', 4), 99);
     expect(site.summaries()[0]).toEqual({
@@ -275,6 +295,7 @@ describe('SiteState', () => {
       live: false,
       tracked: 2,
       boards: 4,
+      done: false,
       top: [
         { board: 1, white: 'W1', black: 'B1', result: '*', ply: 0, score: null },
         { board: 2, white: 'W2', black: 'B2', result: '*', ply: 0, score: null },
@@ -287,6 +308,9 @@ describe('SiteState', () => {
     expect(site.summaries()[0].top[0]).toMatchObject({ board: 1, ply: 1 });
     a.setResult('g1', '1-0'); // every Board with moves is over
     expect(site.summaries()[0].live).toBe(false);
+    expect(site.summaries()[0].done).toBe(false); // g2..g4 still unfinished
+    for (const g of ['g2', 'g3', 'g4']) a.setResult(g, '0-1');
+    expect(site.summaries()[0].done).toBe(true);
     site.setPrimary('T2');
     expect(site.summaries().map((s) => s.primary)).toEqual([false, true]);
   });

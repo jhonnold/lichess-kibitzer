@@ -39,6 +39,7 @@ const ev = (tourId: string, over: Partial<EventSummary>): EventSummary => ({
   live: false,
   tracked: 0,
   boards: 0,
+  done: false,
   top: [],
   ...over,
 });
@@ -55,6 +56,16 @@ const aRound = (tourId: string, roundId: string, name: string, startsAt: number 
 });
 
 describe('homeGroups: following', () => {
+  it('over: every game of the Current Round has a result, unless a Tracked game is still live', () => {
+    const { following } = homeGroups(
+      [ev('aaaaaaaa', { round, boards: 1, done: true }), ev('bbbbbbbb', { round, boards: 1, done: true, live: true })],
+      null,
+    );
+    expect(following.map((c) => [c.state, c.startsAt])).toEqual([
+      ['over', null],
+      ['live', null],
+    ]);
+  });
   it('live, upcoming (with startsAt) and idle, in registration order', () => {
     const { following } = homeGroups(
       [

@@ -55,6 +55,7 @@
                       <span class="dot">·</span>
                       <span>{gamesText(c.games)}</span>
                       {#if c.state === 'upcoming'}<span class="dot">·</span><span>{startsIn(c.startsAt)}</span>{/if}
+                      {#if c.state === 'over'}<span class="dot">·</span><span>finished</span>{/if}
                     {:else}
                       <span class="round">{noRound(c)}</span>
                     {/if}

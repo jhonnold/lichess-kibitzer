@@ -137,6 +137,7 @@ export class SiteState extends EventEmitter<SiteEvents> {
         live: tracked.some((b) => boardState(b) === 'live'),
         tracked: tracked.length,
         boards: round?.boards.length ?? 0,
+        done: !!round?.boards.length && round.boards.every((b) => b.result !== '*'),
         top: tracked.slice(0, T.TOP_BOARDS).map(topBoard),
         ...rs.schedule,
       };
