@@ -465,6 +465,7 @@
           <section class="card graph" data-pane="game" aria-label="Evaluation graph">
             <EvalGraph
               plies={game.plies}
+              marks={analysis.marks}
               live={liveScore}
               cursor={view.live ? null : view.ply}
               onJump={(n) => (cursor = jump(view.cursor, n, view.latest))}

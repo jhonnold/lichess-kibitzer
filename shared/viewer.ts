@@ -1,5 +1,5 @@
 import { Chess, DEFAULT_POSITION } from 'chess.js';
-import { winPercent, type Color, type Score } from './accuracy.js';
+import type { Color, Score } from './accuracy.js';
 import { multiOf } from './analysis.js';
 import { outcomeOf } from './archive.js';
 import { formatNodes, nodesOf } from './passes.js';
@@ -52,19 +52,12 @@ export function legalDests(fen: string): Map<string, string[]> {
   return dests;
 }
 
-/**
- * Eval graph data: White win % per ply (null = no eval), the Live search's score standing in for the current
- * position, and which plies hold a Provisional eval (drawn differently).
- */
-export function evalSeries(plies: Ply[], live: Score | null): { win: (number | null)[]; provisional: boolean[] } {
-  const win = plies.map((p) => (p.eval ? winPercent(p.eval.score) : null));
-  if (live) win[win.length - 1] = winPercent(live);
-  return { win, provisional: plies.map((p) => p.eval?.kind === 'provisional') };
+/** White POV: "+0.35", "-1.20", "#3", "#-2"; never "-0.00" (or "+0.00"). */
+export function formatScore(s: Score): string {
+  if ('mate' in s) return `#${s.mate}`;
+  const text = (s.cp / 100).toFixed(2);
+  return text === '0.00' || text === '-0.00' ? '0.00' : `${s.cp > 0 ? '+' : ''}${text}`;
 }
-
-/** White POV: "+0.35", "-1.20", "#3", "#-2". */
-export const formatScore = (s: Score): string =>
-  'mate' in s ? `#${s.mate}` : `${s.cp > 0 ? '+' : ''}${(s.cp / 100).toFixed(2)}`;
 
 /** What the engine panel shows for one Board: the main copy's line (main, depth, nps, nodes) above the multi copy's
  *  Lines (lines, linesDepth, linesNps, linesNodes). nps only while searching; nodes so far while searching, else as
