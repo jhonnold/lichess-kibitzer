@@ -59,9 +59,10 @@ export const liveMenu = (events: readonly EventSummary[], current: string | null
 export interface EventCard {
   tourId: string;
   name: string;
-  // live: a Tracked Board has a move; upcoming: a Round, not live. No Current Round: next: waiting for the next Round;
+  // live: a Tracked Board has a move; over: every game of the Current Round has a result; upcoming: a Round, neither.
+  // No Current Round: next: waiting for the next Round;
   // finished: every Round finished; idle: no Rounds yet, or not polled yet (`polled` false)
-  state: 'live' | 'upcoming' | 'next' | 'finished' | 'idle';
+  state: 'live' | 'over' | 'upcoming' | 'next' | 'finished' | 'idle';
   round: string | null; // Current Round name
   games: number; // Boards of the Current Round
   startsAt: number | null; // upcoming only (for the countdown)
@@ -85,7 +86,7 @@ export interface PastEvent {
 }
 
 const stateOf = (e: EventSummary): EventCard['state'] =>
-  e.live ? 'live' : e.round ? 'upcoming' : e.next ? 'next' : e.finished ? 'finished' : 'idle';
+  e.live ? 'live' : e.round ? (e.done ? 'over' : 'upcoming') : e.next ? 'next' : e.finished ? 'finished' : 'idle';
 /** The archived Rounds are in startsAt order: the newest is the last. */
 const newest = (a: ArchiveEvent | undefined): ArchiveRound | undefined => a?.rounds.at(-1);
 
@@ -108,7 +109,7 @@ export function homeGroups(
       state,
       round: e.round?.name ?? null,
       games: e.boards,
-      startsAt: !e.live && e.round ? e.round.startsAt : null,
+      startsAt: state === 'upcoming' ? e.round!.startsAt : null,
       next: state === 'next' ? e.next! : null,
       polled: e.finished !== undefined,
       tracked: e.tracked,
