@@ -40,7 +40,7 @@ Gate before commit: `npm run lint && npm run check && npm test && npm run build`
 | Pages | `web/src/pages/` (Viewer, Overview, Archive, Admin, Events) |
 | Events page (landing list when several Events are followed), Event switcher | `web/src/pages/Events.svelte`, `web/src/components/AppBar.svelte` |
 | Viewer SSE state (pure reducer, EventSource store) | `shared/live.ts`, `web/src/lib/live.svelte.ts` |
-| Viewer pure helpers (replay/PV end, legal dests, eval graph series, ticking clocks, Lichess link) | `shared/viewer.ts` |
+| Viewer pure helpers (replay/PV end, legal dests, ticking clocks, Lichess link); eval graph (pawn scale, series, ticks, readout) | `shared/viewer.ts`, `shared/graph.ts`, `web/src/components/EvalGraph.svelte` |
 | Material difference | `shared/material.ts` |
 | Engine arrows (best/good/inaccuracy, no labels; eval tags per square with `?arrows=evals`) | `shared/arrows.ts`, `web/src/components/Board.svelte` |
 | Round overview (tile view-model, page, tile) | `shared/overview.ts`, `web/src/pages/Overview.svelte`, `web/src/components/BoardTile.svelte` |

@@ -1,13 +1,11 @@
 import { DEFAULT_POSITION } from 'chess.js';
 import { describe, expect, it } from 'vitest';
-import { winPercent } from '../shared/accuracy.js';
 import type { Board, Eval, Ply, QueueView, Result, SearchInfo, Snapshot } from '../shared/types.js';
 import {
   barScore,
   boardState,
   clockOf,
   countdown,
-  evalSeries,
   formatScore,
   formatResult,
   legalDests,
@@ -89,24 +87,6 @@ describe('legalDests', () => {
 
   it('is empty when mated', () => {
     expect(legalDests('rnb1kbnr/pppp1ppp/8/4p3/6Pq/5P2/PPPPP2P/RNBQKBNR w KQkq - 1 3').size).toBe(0);
-  });
-});
-
-describe('evalSeries', () => {
-  const ply = (cp: number | null, kind: 'provisional' | 'complete' = 'complete'): Ply => ({
-    move: null,
-    at: null,
-    eval: cp === null ? null : { score: { cp }, depth: 1, kind, bestmove: null, lines: [] },
-  });
-
-  it('White win % per ply, gaps for no eval, Provisional flagged', () => {
-    const s = evalSeries([ply(0, 'provisional'), ply(100), ply(null)], null);
-    expect(s.win).toEqual([50, winPercent({ cp: 100 }), null]);
-    expect(s.provisional).toEqual([true, false, false]);
-  });
-
-  it('the Live score stands in for the current position', () => {
-    expect(evalSeries([ply(0), ply(null)], { mate: -3 }).win).toEqual([50, winPercent({ mate: -3 })]);
   });
 });
 
@@ -489,6 +469,10 @@ describe('formatScore', () => {
       '#3',
       '#-2',
     ]);
+  });
+
+  it('never "-0.00"', () => {
+    expect([{ cp: -0 }, { cp: -0.4 }, { cp: 0.4 }].map(formatScore)).toEqual(['0.00', '0.00', '0.00']);
   });
 });
 
