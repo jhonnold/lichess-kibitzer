@@ -724,11 +724,13 @@
     flex: none;
     padding: 10px 16px 12px;
   }
+  /* At least 8 scoresheet rows (28 px each) under the header, above the footer; up to 10 as the panel allows. */
   .moves {
     display: flex;
     flex: 1 1 0;
     flex-direction: column;
-    min-height: 180px;
+    min-height: 320px;
+    max-height: 380px;
     overflow: hidden;
   }
   .moves header {
