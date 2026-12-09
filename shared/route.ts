@@ -109,11 +109,14 @@ export const ARCHIVE_HASH = '#/archive';
 export const archiveHash = (tourId: string, roundId: string, board?: number, ply?: number): string =>
   `${ARCHIVE_HASH}/${tourId}/${roundId}${board === undefined ? '' : `/board/${board}${plyPart(ply)}`}`;
 
+/** Engine arrows: off, on (shade only), or on with eval tags on their destination squares. */
+export type ArrowsMode = 'off' | 'on' | 'evals';
+
 /** Streaming layout, from the hash query (`#/board/1?chrome=0&bg=transparent`). */
 export interface Layout {
   chrome: boolean; // ?chrome=0 hides everything but the board, bars and panel
   panel: boolean; // ?panel=0 hides the side panel
-  arrows: boolean | null; // ?arrows=0|1 overrides the stored preference (not written)
+  arrows: ArrowsMode | null; // ?arrows=0|1|evals overrides the stored preference (not written)
   flip: boolean | null; // ?flip=1|0 overrides the stored flip (not written)
   transparent: boolean; // ?bg=transparent
 }
@@ -123,7 +126,7 @@ export function layoutOf(params: Record<string, string>): Layout {
   return {
     chrome: params.chrome !== '0',
     panel: params.panel !== '0',
-    arrows: on(params.arrows),
+    arrows: params.arrows === 'evals' ? 'evals' : params.arrows === '1' ? 'on' : params.arrows === '0' ? 'off' : null,
     flip: on(params.flip),
     transparent: params.bg === 'transparent',
   };

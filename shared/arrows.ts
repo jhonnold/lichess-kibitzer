@@ -42,3 +42,25 @@ export function arrows(lines: readonly PvLine[], turn: Color, main: PvLine | nul
   });
   return out;
 }
+
+/** The eval tag on one destination square (the `?arrows=evals` option): one chip per arrow ending there, darkest
+ *  first (best, then good, then inaccuracy; within a strength, in arrow order), each the arrow's eval only. */
+export interface EvalTag {
+  square: string;
+  chips: { label: string; strength: ArrowStrength }[];
+}
+
+const SHADE: Record<ArrowStrength, number> = { best: 0, good: 1, inaccuracy: 2 };
+
+/** Arrows grouped by destination square, in order of each square's first arrow. */
+export function evalTags(specs: readonly ArrowSpec[]): EvalTag[] {
+  const tags = new Map<string, ArrowSpec[]>();
+  for (const a of specs) tags.set(a.to, [...(tags.get(a.to) ?? []), a]);
+  return [...tags].map(([square, list]) => ({
+    square,
+    chips: list
+      .map((a, i) => ({ a, i }))
+      .sort((x, y) => SHADE[x.a.strength] - SHADE[y.a.strength] || x.i - y.i)
+      .map(({ a }) => ({ label: a.label, strength: a.strength })),
+  }));
+}

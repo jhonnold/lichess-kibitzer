@@ -413,7 +413,7 @@ export class DeepScheduler {
       jobs.inc({ ...LABELS, outcome: 'empty' }); // an empty search is not searched again
       return this.done(run, ply);
     }
-    const record = { ...e, nodes: this.nodes };
+    const record = { ...e, nodes: this.nodes, pass: 2 };
     const target = this.target(run);
     const same = !multi || multi.epoch === main.epoch;
     if (!target || !same || !target.setEval(run.boardId, ply, record, main.epoch)) {

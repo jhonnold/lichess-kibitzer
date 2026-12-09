@@ -205,8 +205,9 @@ describe('layoutOf', () => {
   it.each([
     [{ chrome: '0' }, { chrome: false }],
     [{ panel: '0' }, { panel: false }],
-    [{ arrows: '0' }, { arrows: false }],
-    [{ arrows: '1' }, { arrows: true }],
+    [{ arrows: '0' }, { arrows: 'off' }],
+    [{ arrows: '1' }, { arrows: 'on' }],
+    [{ arrows: 'evals' }, { arrows: 'evals' }],
     [{ flip: '1' }, { flip: true }],
     [{ flip: '0' }, { flip: false }],
     [{ bg: 'transparent' }, { transparent: true }],

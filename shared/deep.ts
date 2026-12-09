@@ -62,7 +62,12 @@ export function deepSearchAt(deep: DeepSearch | null | undefined, boardId: strin
     depth: main?.depth ?? 0,
     nps: main?.nps ?? null,
     lines: main?.lines ?? [],
-    multi: multi && { depth: multi.depth, nps: multi.nps, lines: multi.lines },
+    multi: multi && {
+      depth: multi.depth,
+      nps: multi.nps,
+      lines: multi.lines,
+      ...(multi.nodes !== null ? { nodes: multi.nodes } : {}),
+    },
     startedAt: first.startedAt,
     tier: 'backfill',
     pass: 2,

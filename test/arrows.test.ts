@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Score } from '../shared/accuracy.js';
-import { arrows } from '../shared/arrows.js';
+import { arrows, evalTags, type ArrowSpec } from '../shared/arrows.js';
 import type { PvLine } from '../shared/types.js';
 
 const line = (s: number | Score, move: string, san: string[] = ['x']): PvLine => ({
@@ -81,5 +81,48 @@ describe('arrows', () => {
     it('draws it alone when there are no Lines', () => {
       expect(arrows([], 'white', line(25, 'd2d4')).map((x) => x.strength)).toEqual(['best']);
     });
+
+    it('stays the darkest when Lines PV#1 differs, and skips the Lines PV that repeats it, whichever PV it is', () => {
+      // main: g1f3; Lines: e2e4 (PV#1), d2d4 (PV#2), g1f3 (PV#3, the main move: skipped), c2c4 (PV#4)
+      const a = arrows(table([40, 35, 30, 25]), 'white', line(20, 'g1f3'));
+      expect(a.map((x) => [x.from + x.to, x.strength, x.rank])).toEqual([
+        ['g1f3', 'best', 0],
+        ['e2e4', 'good', 1],
+        ['d2d4', 'good', 2],
+        ['c2c4', 'good', 4],
+      ]);
+    });
   });
+});
+
+describe('evalTags', () => {
+  const spec = (from: string, to: string, label: string, strength: ArrowSpec['strength']): ArrowSpec => ({
+    from,
+    to,
+    label,
+    rank: 0,
+    strength,
+  });
+
+  it('one tag per destination square; arrows sharing it share the tag, darkest first, eval only', () => {
+    const tags = evalTags([
+      spec('b8', 'e8', '0.00', 'best'),
+      spec('e7', 'f6', '+0.36', 'good'),
+      spec('f7', 'e8', '+0.46', 'inaccuracy'),
+      spec('f8', 'e8', '+0.39', 'good'),
+    ]);
+    expect(tags).toEqual([
+      {
+        square: 'e8',
+        chips: [
+          { label: '0.00', strength: 'best' },
+          { label: '+0.39', strength: 'good' },
+          { label: '+0.46', strength: 'inaccuracy' },
+        ],
+      },
+      { square: 'f6', chips: [{ label: '+0.36', strength: 'good' }] },
+    ]);
+  });
+
+  it('nothing for no arrows', () => expect(evalTags([])).toEqual([]));
 });

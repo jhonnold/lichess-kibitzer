@@ -359,6 +359,8 @@ describe('Scheduler', () => {
     expect(e.bestmove).toBe('e2e4');
     expect(e.multi!.depth).toBe(3);
     expect(e.multi!.lines.map((l) => l.score)).toEqual([{ cp: 34 }, { cp: 33 }, { cp: 32 }]); // --offset 5
+    expect(e.multi!.nodes).toBeGreaterThan(0); // the multi copy's own count, as the engine reported it
+    expect(e.pass).toBe(0);
     src.push(upd('g1', ['e2e4']));
     await until(() => complete('g1', 1));
     expect(evalOf('g1', 1)!.score).toEqual({ cp: -129 });
@@ -410,6 +412,7 @@ describe('Scheduler', () => {
       return s?.lines.length === 1 && s.depth === 3 && s.multi?.lines.length === 3 && s.multi.depth === 3;
     });
     expect(site.snapshot().search).toMatchObject({ depth: 3, budget: 5_000_000, multi: { depth: 3, nps: 100000 } });
+    expect(site.snapshot().search?.multi?.nodes).toBeGreaterThan(0);
     await sched.engine!.stop(); // the main copy ends: the Job waits for the multi copy, not stopped
     await until(() => readLog().includes('> bestmove e2e4'));
     expect(readLog(multiLog)).not.toContain('stop');
@@ -1289,12 +1292,13 @@ describe('Scheduler Passes', () => {
     expect(site.snapshot().search?.budget).toBe(5_000_000);
     src.push(upd('g2', ['d2d4']));
     await until(() => complete('g2', 1));
-    expect(evalOf('g1', 1)).toMatchObject({ kind: 'complete', depth: 3, nodes: 5000 }); // the Pass 0 eval stays
+    expect(evalOf('g1', 1)).toMatchObject({ kind: 'complete', depth: 3, nodes: 5000, pass: 0 }); // the Pass 0 eval stays
     expect(sched.evictions[0]).toMatchObject({ boardId: 'g1', ply: 1, reason: 'upgrade', action: 'paused', depth: 3 });
     expect((await val(pauses, { reason: 'upgrade' })) - upgrade).toBe(1);
     await until(() => searching('g1', 1) && site.snapshot().search?.pass === 1); // started first: before g2's Pass 1
     await stopBoth(); // as if its budget were done
     await until(() => evalOf('g1', 1)?.nodes === 5_000_000);
+    expect(evalOf('g1', 1)?.pass).toBe(1);
     expect(positions().filter((p) => p === 'position startpos moves e2e4')).toHaveLength(2); // Pass 0, one Pass 1
   });
 
@@ -1308,6 +1312,8 @@ describe('Scheduler Passes', () => {
     await poll(() => sched.running === null);
     // It searched 3000 nodes: below the 5000 of the Pass 0 eval it replaces (5 ms, before node budgets), which it keeps.
     expect(evalOf('g1', 1)).toMatchObject({ kind: 'complete', depth: 3, nodes: 5000 });
+    // ...and with them the Pass of that eval: recorded before Passes were kept, so none (not this Job's Pass 1)
+    expect(evalOf('g1', 1)?.pass).toBeUndefined();
     expect(sched.evictions[0]).toMatchObject({ boardId: 'g1', ply: 1, reason: 'upgrade', action: 'dropped' });
     expect((await val(evictions, { reason: 'upgrade' })) - upgrade).toBe(1);
     expect(sched.paused).toEqual([]);
@@ -1407,6 +1413,7 @@ describe('Scheduler deep analysis', () => {
     const evals = await fileEvals('T9', 'R0', 'z1');
     expect(evals.map((e) => [e?.kind, e?.nodes])).toEqual(Array(4).fill(['complete', 20_000]));
     expect(evals.every((e) => e?.multi?.lines.length === 5)).toBe(true); // the deep multi copy's Lines: MultiPV 5
+    expect(evals.every((e) => e?.pass === 2 && (e.multi?.nodes ?? 0) > 0)).toBe(true); // deep: Pass 2, its own nodes
     for (const file of [deepLog, deepMultiLog]) {
       expect(deepPositions(file)).toEqual(LAST_FIRST);
       const log = readLog(file);

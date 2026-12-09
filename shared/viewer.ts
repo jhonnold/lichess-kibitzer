@@ -66,18 +66,23 @@ export function evalSeries(plies: Ply[], live: Score | null): { win: (number | n
 export const formatScore = (s: Score): string =>
   'mate' in s ? `#${s.mate}` : `${s.cp > 0 ? '+' : ''}${(s.cp / 100).toFixed(2)}`;
 
-/** What the engine panel shows for one Board: the main copy's line (main, depth, nps) above the multi copy's Lines
- *  (lines, linesDepth, linesNps). nps only while searching. */
+/** What the engine panel shows for one Board: the main copy's line (main, depth, nps, nodes) above the multi copy's
+ *  Lines (lines, linesDepth, linesNps, linesNodes). nps only while searching; nodes so far while searching, else as
+ *  recorded (null: not recorded). pass: the Pass of the search or of the recorded eval (2 = deep analysis; null: not
+ *  recorded). */
 export interface PanelInfo {
   ply: number;
   searching: boolean;
   engine: string | null;
   depth: number;
   nps: number | null;
+  nodes: number | null;
   main: PvLine | null;
   lines: PvLine[];
   linesDepth: number;
   linesNps: number | null;
+  linesNodes: number | null;
+  pass: number | null;
 }
 
 /**
@@ -96,10 +101,13 @@ export function panelInfo(board: Board, ply: number, search: SearchInfo | null):
       engine,
       depth,
       nps,
+      nodes: search.nodes,
       main,
       lines,
       linesDepth: multi?.depth ?? 0,
       linesNps: multi?.nps ?? null,
+      linesNodes: multi?.nodes ?? null,
+      pass: search.pass,
     };
   }
   const e = board.plies[ply]?.eval;
@@ -113,10 +121,13 @@ export function panelInfo(board: Board, ply: number, search: SearchInfo | null):
     engine: null,
     depth: e.depth,
     nps: null,
+    nodes: e.nodes ?? null,
     main,
     lines,
     linesDepth: multi?.depth ?? 0,
     linesNps: null,
+    linesNodes: multi?.nodes ?? null,
+    pass: e.pass ?? null,
   };
 }
 

@@ -1,9 +1,11 @@
 <script lang="ts">
   import { play, type PanelInfo } from '$shared/viewer';
-  import { formatLine, formatNps, formatScore } from '$lib/format';
+  import { formatNodes } from '$shared/passes';
+  import { formatLine, formatScore } from '$lib/format';
   import Board from './Board.svelte';
 
-  // fen: the position at info.ply, which the lines are played from.
+  // fen: the position at info.ply, which the lines are played from. Two sections, one per engine copy: the main
+  // engine (MultiPV 1: the eval, accuracy and marks) and the Lines engine (MultiPV N, the same node budget).
   type Props = { info: PanelInfo | null; fen: string };
   const { info, fen }: Props = $props();
 
@@ -16,137 +18,184 @@
       return undefined; // a line that doesn't fit the board (stale after a move upsert): no preview
     }
   });
-  const join = (parts: (string | null)[]) => parts.filter(Boolean).join(' · ');
-  const meta = $derived(info ? join([info.engine, info.searching ? formatNps(info.nps) : null]) : '');
-  const linesMeta = $derived(
-    info?.lines.length
-      ? join([
-          `${info.lines.length} ${info.lines.length === 1 ? 'line' : 'lines'}`,
-          info.searching ? formatNps(info.linesNps) : null,
-          info.linesDepth ? `d${info.linesDepth}` : null,
-        ])
-      : '',
-  );
+  /** "d30 · 10M nodes · Pass 2" (deep analysis: "Deep"); a part not known is left out. */
+  const stats = (depth: number, nodes: number | null, pass: number | null) =>
+    [
+      depth ? `d${depth}` : null,
+      nodes === null ? null : `${formatNodes(nodes)} nodes`,
+      pass === null ? null : pass >= 2 ? 'Deep' : `Pass ${pass + 1}`,
+    ]
+      .filter(Boolean)
+      .join(' · ');
+  const n = $derived(info?.lines.length ?? 0);
 </script>
 
-{#snippet moves(san: string[])}
-  {#each formatLine(info!.ply, san).split(' ') as t, j (j)}<span class:num={/^\d+\.+$/.test(t)}>{t + ' '}</span>{/each}
+{#snippet moves(ply: number, san: string[])}
+  {#each formatLine(ply, san).split(' ') as t, j (j)}<span class:num={/^\d+\.+$/.test(t)}>{t + ' '}</span>{/each}
 {/snippet}
 
-<section class="card" aria-label="Engine lines">
-  <header>
-    <h2>Engine</h2>
-    <span>{meta}</span>
-  </header>
-  {#if info?.main}
-    <div
-      class="main"
-      role="group"
-      aria-label="Main line"
-      onmouseenter={() => (hovered = 'main')}
-      onmouseleave={() => (hovered = null)}
-    >
-      <span class="score best">{formatScore(info.main.score)}</span>
-      <span class="pv full">{@render moves(info.main.san)}</span>
-      {#if info.depth}<span class="depth">d{info.depth}</span>{/if}
-    </div>
-  {/if}
+<div class="engines" aria-label="Engine lines">
+  <section class="card" aria-labelledby="eng-main">
+    <header>
+      <span class="badge main">MAIN ENGINE</span>
+      <h3 id="eng-main">Depth focus · 1 line</h3>
+      {#if info}<span class="stats">{stats(info.depth, info.nodes, info.pass)}</span>{/if}
+    </header>
+    {#if info?.main}
+      {@const main = info.main}
+      <div
+        class="mainLine"
+        role="group"
+        aria-label="Main line"
+        onmouseenter={() => (hovered = 'main')}
+        onmouseleave={() => (hovered = null)}
+      >
+        <span class="eval">{formatScore(main.score)}</span>
+        <div class="best">
+          <span class="bestMove">Best <b>{formatLine(info.ply, main.san.slice(0, 1))}</b></span>
+          {#if main.san.length > 1}<span class="pv full">{@render moves(info.ply + 1, main.san.slice(1))}</span>{/if}
+        </div>
+      </div>
+      <p class="foot">Sets the eval bar, graph, accuracy and move marks.</p>
+    {:else}
+      <p class="empty">{info ? 'Waiting for its line…' : 'No engine output'}</p>
+    {/if}
+  </section>
+
   {#if info?.lines.length}
-    <h3><span>Lines</span><span>{linesMeta}</span></h3>
-    <ol aria-label="Lines">
-      {#each info.lines as line, i (i)}
-        <li onmouseenter={() => (hovered = i)} onmouseleave={() => (hovered = null)}>
-          <span class="score">{formatScore(line.score)}</span>
-          <span class="pv">{@render moves(line.san)}</span>
-        </li>
-      {/each}
-    </ol>
-  {/if}
-  {#if !info?.main && !info?.lines.length}
-    <p>{info ? 'Waiting for lines…' : 'No engine output'}</p>
+    <section class="card" aria-labelledby="eng-lines">
+      <header>
+        <span class="badge">LINES ENGINE</span>
+        <h3 id="eng-lines">Top {n} candidates · MultiPV {n}</h3>
+        <span class="stats">{stats(info.linesDepth, info.linesNodes, info.pass)}</span>
+      </header>
+      <p class="note">
+        A second engine splits the same node budget across {n} moves, so it searches shallower and its evals can differ from
+        the main engine.
+      </p>
+      <ol aria-label="Lines">
+        {#each info.lines as line, i (i)}
+          {@const same = !!info.main && line.move === info.main.move}
+          <li onmouseenter={() => (hovered = i)} onmouseleave={() => (hovered = null)}>
+            <span class="score" class:same>{formatScore(line.score)}</span>
+            <span class="pv">{@render moves(info.ply, line.san)}</span>
+            {#if same}<span class="pill">same as main · shallower</span>{/if}
+          </li>
+        {/each}
+      </ol>
+    </section>
   {/if}
   {#if preview}<div class="preview"><Board position={preview} /></div>{/if}
-</section>
+</div>
 
 <style>
-  .card {
+  .engines {
     position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .card {
+    overflow: hidden;
+    border: 1px solid var(--line);
     border-radius: var(--radius);
     background: var(--surface);
   }
   header {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    padding: 10px 16px 6px;
+    gap: 6px 10px;
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--surface3);
+    background: var(--surface2);
   }
-  h2 {
-    margin: 0;
-    font-size: 12px;
+  .badge {
+    padding: 2px 8px;
+    border: 1px solid var(--line);
+    border-radius: 4px;
+    background: var(--surface3);
+    color: var(--text2);
+    font-size: 11px;
     font-weight: 700;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
-    color: var(--muted);
+    letter-spacing: 0.06em;
   }
-  header span {
-    overflow: hidden;
-    font-size: 12px;
+  .badge.main {
+    border-color: var(--accent);
+    background: var(--accent);
+    color: var(--onLight);
+  }
+  h3 {
+    flex: 1 1 auto;
+    margin: 0;
+    font-size: 13px;
+    font-weight: 600;
+  }
+  .stats {
     color: var(--muted);
+    font: 500 12px var(--fontMono);
     white-space: nowrap;
-    text-overflow: ellipsis;
   }
-  /* The main copy's line: wraps to three rows at most, so the Lines and the cards below keep their place. */
-  .main {
+  .mainLine {
     display: flex;
     align-items: flex-start;
-    gap: 12px;
-    padding: 8px 16px 10px;
-    border-top: 1px solid var(--surface3);
+    gap: 14px;
+    padding: 12px 14px 6px;
   }
-  .main:hover {
+  .mainLine:hover {
     background: var(--surface3);
   }
-  .main:last-child {
-    border-radius: 0 0 var(--radius) var(--radius);
+  .eval {
+    flex: none;
+    min-width: 84px;
+    padding: 4px 8px;
+    border-radius: 6px;
+    background: var(--evalW);
+    color: var(--onLight);
+    font: 600 24px var(--fontMono);
+    text-align: center;
   }
-  .main .score {
-    margin-top: 1px;
+  .best {
+    display: flex;
+    flex: 1 1 0;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
   }
+  .bestMove {
+    color: var(--muted);
+    font-size: 13px;
+  }
+  .bestMove b {
+    color: var(--text);
+    font: 600 15px var(--fontMono);
+  }
+  /* The main line's PV wraps to three rows at most, so the Lines below keep their place. */
   .pv.full {
     display: -webkit-box;
     -webkit-box-orient: vertical;
     -webkit-line-clamp: 3;
     line-clamp: 3;
+    color: var(--text2);
     white-space: normal;
-    line-height: 1.45;
+    line-height: 1.55;
   }
-  .depth {
-    flex: none;
-    margin-top: 2px;
-    font: 600 12px var(--fontMono);
-    color: var(--muted);
-  }
-  h3 {
-    display: flex;
-    justify-content: space-between;
-    gap: 12px;
+  .foot,
+  .note,
+  .empty {
     margin: 0;
-    padding: 6px 16px 4px;
-    border-top: 1px solid var(--surface3);
-    font-size: 11px;
-    font-weight: 700;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
     color: var(--muted);
+    font-size: 12px;
   }
-  h3 span:last-child {
-    overflow: hidden;
-    font-weight: 400;
-    letter-spacing: 0;
-    text-transform: none;
-    white-space: nowrap;
-    text-overflow: ellipsis;
+  .foot {
+    padding: 0 14px 12px;
+  }
+  .note {
+    padding: 8px 14px 6px;
+  }
+  .empty {
+    padding: 10px 14px 12px;
+    font-size: 14px;
   }
   ol {
     margin: 0;
@@ -156,13 +205,10 @@
   li {
     display: flex;
     align-items: center;
-    gap: 12px;
+    gap: 10px;
     min-height: 34px;
-    padding: 0 16px;
+    padding: 0 14px;
     border-top: 1px solid var(--surface3);
-  }
-  li:last-child {
-    border-radius: 0 0 var(--radius) var(--radius);
   }
   li:hover {
     background: var(--surface3);
@@ -170,20 +216,20 @@
   .score {
     flex: none;
     width: 58px;
-    padding: 2px 0;
+    padding: 1px 0;
     border-radius: 4px;
     background: var(--line);
     font: 600 13px var(--fontMono);
     text-align: center;
   }
-  .score.best {
-    background: var(--evalW);
-    color: var(--onLight);
+  .score.same {
+    color: var(--muted);
   }
   .pv {
     flex: 1 1 0;
     min-width: 0;
     overflow: hidden;
+    color: var(--text2);
     font: 400 13.5px var(--fontMono);
     white-space: nowrap;
     text-overflow: ellipsis;
@@ -191,10 +237,14 @@
   .num {
     color: var(--dim);
   }
-  p {
-    margin: 0;
-    padding: 8px 16px 14px;
-    color: var(--muted);
+  .pill {
+    flex: none;
+    padding: 1px 7px;
+    border-radius: 999px;
+    background: var(--accentBg);
+    color: var(--accent);
+    font-size: 11px;
+    font-weight: 600;
   }
   /* End position of the hovered line, over the cards below. */
   .preview {

@@ -37,7 +37,7 @@ Streaming layout, as `?` params after the route (for example an OBS browser sour
 |-------|--------|
 | `chrome=0` | Hide the Board strip, links, banners and warnings, Cursor note and accuracy line (overview: its header) |
 | `panel=0` | Hide the side panel: eval bar, player bars and a larger board remain |
-| `arrows=0` / `arrows=1` | Hide / show engine arrows for this page, whatever the stored `a` preference |
+| `arrows=0` / `arrows=1` / `arrows=evals` | Hide / show engine arrows for this page, whatever the stored `a` preference; `evals` also tags each arrow's square with its eval |
 | `flip=1` / `flip=0` | Black / White at the bottom for this page, whatever the stored `f` preference |
 | `bg=transparent` | Transparent page background |
 

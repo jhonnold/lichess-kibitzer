@@ -128,9 +128,12 @@ describe('panelInfo', () => {
     depth: 3,
     nps: 100,
     lines,
-    multi: { depth: 2, nps: 50, lines: multi },
+    multi: { depth: 2, nps: 50, nodes: 400, lines: multi },
     startedAt: 0,
     tier: 'current',
+    pass: 1,
+    nodes: 800,
+    budget: 1000,
   });
 
   it('a search on the ply is searching: the main line above the Lines, each filling in on its own', () => {
@@ -140,10 +143,13 @@ describe('panelInfo', () => {
       engine: 'E',
       depth: 3,
       nps: 100,
+      nodes: 800,
       main: line(1),
       lines: [line(2), line(0)],
       linesDepth: 2,
       linesNps: 50,
+      linesNodes: 400,
+      pass: 1,
     });
     expect(panelInfo(board, 2, search('g', 2, []))).toMatchObject({ main: null, lines: [line(2), line(0)] });
     expect(panelInfo(board, 2, { ...search('g', 2, []), multi: null })).toMatchObject({ main: null, lines: [] });
@@ -155,18 +161,25 @@ describe('panelInfo', () => {
 
   it("else the ply's stored eval: main line and the multi copy's Lines", () => {
     const e = { score: { cp: 7 }, depth: 30, kind: 'complete', bestmove: null, lines: [line(7)] } as const;
-    const two = { id: 'g', plies: [{ move: null, at: null, eval: { ...e, multi: { depth: 20, lines: [line(9)] } } }] };
+    const multi = { depth: 20, lines: [line(9)], nodes: 9_000_000 };
+    const two = { id: 'g', plies: [{ move: null, at: null, eval: { ...e, nodes: 10_000_000, pass: 1, multi } }] };
     expect(panelInfo(two as unknown as Board, 0, null)).toEqual({
       ply: 0,
       searching: false,
       engine: null,
       depth: 30,
       nps: null,
+      nodes: 10_000_000,
       main: line(7),
       lines: [line(9)],
       linesDepth: 20,
       linesNps: null,
+      linesNodes: 9_000_000,
+      pass: 1,
     });
+    // recorded before nodes and Passes were kept: no stats, not made up
+    const old = { id: 'g', plies: [{ move: null, at: null, eval: { ...e, multi: { depth: 20, lines: [line(9)] } } }] };
+    expect(panelInfo(old as unknown as Board, 0, null)).toMatchObject({ nodes: null, linesNodes: null, pass: null });
     const none = { id: 'g', plies: [{ move: null, at: null, eval: { ...e, multi: null } }] }; // the multi copy gave none
     expect(panelInfo(none as unknown as Board, 0, null)).toMatchObject({ main: line(7), lines: [], linesDepth: 0 });
   });
