@@ -77,7 +77,7 @@ describe('deepSearchAt', () => {
       depth: 31,
       nps: 1000,
       lines: [{ ...line, depth: 31 }],
-      multi: { depth: 25, nps: 1000, lines: [{ ...line, depth: 25 }] },
+      multi: { depth: 25, nps: 1000, nodes: 50, lines: [{ ...line, depth: 25 }] },
       startedAt: 7,
       tier: 'backfill',
       pass: 2,

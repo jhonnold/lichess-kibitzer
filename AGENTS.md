@@ -42,7 +42,7 @@ Gate before commit: `npm run lint && npm run check && npm test && npm run build`
 | Viewer SSE state (pure reducer, EventSource store) | `shared/live.ts`, `web/src/lib/live.svelte.ts` |
 | Viewer pure helpers (replay/PV end, legal dests, eval graph series, ticking clocks, Lichess link) | `shared/viewer.ts` |
 | Material difference | `shared/material.ts` |
-| Engine arrows (best/good/inaccuracy, labels) | `shared/arrows.ts` |
+| Engine arrows (best/good/inaccuracy, no labels; eval tags per square with `?arrows=evals`) | `shared/arrows.ts`, `web/src/components/Board.svelte` |
 | Round overview (tile view-model, page, tile) | `shared/overview.ts`, `web/src/pages/Overview.svelte`, `web/src/components/BoardTile.svelte` |
 | Cursor (step/jump/own moves/follow-live, pure) | `shared/cursor.ts` |
 | Archive (list + Round routes, store listing; page, client store, shared types) | `src/routes/archive.ts`, `src/store.ts`, `shared/archive.ts`, `web/src/pages/Archive.svelte`, `web/src/lib/archive.svelte.ts` |

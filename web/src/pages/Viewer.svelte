@@ -188,7 +188,9 @@
       }
     })(),
   );
-  const arrowsOn = $derived(layout.arrows ?? showArrows);
+  // ?arrows=0|1|evals overrides the stored on/off; evals: an eval tag on each arrow's square.
+  const arrowsMode = $derived(layout.arrows ?? (showArrows ? 'on' : 'off'));
+  const arrowsOn = $derived(arrowsMode !== 'off');
   // No panel (own moves, a ply without lines) → no arrows.
   const shapes = $derived(arrowsOn && panel && view ? arrows(panel.lines, view.position.turn, panel.main) : []);
 
@@ -397,6 +399,7 @@
             <Board
               position={view.position}
               arrows={shapes}
+              evals={arrowsMode === 'evals'}
               {orientation}
               onMove={(from, to) => (cursor = playOwn(view.cursor, from + to, view.latest))}
             />

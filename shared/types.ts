@@ -42,17 +42,20 @@ export interface PvLine {
   san: string[];
 }
 
-/** The multi copy's Lines of a position: by multipv, best first; depth = lines[0].depth. */
+/** The multi copy's Lines of a position: by multipv, best first; depth = lines[0].depth. nodes: how far it searched
+ *  (the engine's count; absent in evals recorded before it was kept). */
 export interface MultiLines {
   depth: number;
   lines: PvLine[];
+  nodes?: number;
 }
 
 /** The main copy's search: score White POV (= lines[0].score); bestmove UCI; lines = its line (MultiPV 1), may be
  *  empty. multi: the multi copy's Lines of the same Job; null = it gave none (down, crashed). Absent in evals recorded
  *  before the second copy, whose `lines` held every MultiPV line: read the Lines with multiOf. nodes: how far it searched
  *  (a Complete search: its Pass's node budget; an interrupted deepening search: the nodes it searched). ms: the same in
- *  time, in evals recorded before node budgets (read both with nodesOf); neither in evals recorded before Passes. */
+ *  time, in evals recorded before node budgets (read both with nodesOf); neither in evals recorded before Passes. pass:
+ *  the Pass of the Job that recorded it (0, 1; 2 = deep analysis); absent in evals recorded before it was kept. */
 export interface Eval {
   score: Score;
   depth: number;
@@ -62,6 +65,7 @@ export interface Eval {
   multi?: MultiLines | null;
   nodes?: number;
   ms?: number;
+  pass?: number;
 }
 
 /** plies[0] = start position (move null, at null). at = arrival ms epoch; null = start or already played when first seen. */

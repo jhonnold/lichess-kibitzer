@@ -568,11 +568,12 @@ export class Scheduler {
   private provisional(run: Run): void {
     const { boardId, ply } = run.job;
     if (run.mainDone || this.site.event(run.job.tourId) !== run.rs) return;
-    const e = evalOfLines(run.main.lines.filter(Boolean), run.multi?.lines.filter(Boolean));
+    const e = evalOfLines(run.main.lines.filter(Boolean), run.multi?.lines.filter(Boolean), run.multi?.nodes);
     if (!e) return;
     const prev = run.rs.board(boardId)?.plies[ply]?.eval;
     if (prev && prev.depth > e.depth) return;
-    run.rs.setEval(boardId, ply, { ...e, nodes: Math.min(run.main.nodes ?? 0, run.budget - 1) }, run.epoch);
+    const nodes = Math.min(run.main.nodes ?? 0, run.budget - 1);
+    run.rs.setEval(boardId, ply, { ...e, nodes, pass: run.job.pass }, run.epoch);
   }
 
   /** Kill each paused Run whose Job is no longer queued at its Pass (a correction, an untrack, its Event or Pass gone),
@@ -841,12 +842,16 @@ export class Scheduler {
     // A Complete search reached its Pass (its budget), even if it ended early (mate, a terminal position): else it
     // would be queued again for the same Pass. A stopped one did not, even if it searched past its budget.
     const searched = Math.min(r.info?.nodes ?? 0, run.budget - 1);
+    // Its Pass is the Job's, unless a kept one carries the nodes of the eval it replaces: then that eval's Pass (none
+    // recorded: none), so the Pass shown matches the nodes shown.
+    const pass = kept && reached > searched ? prev?.pass : job.pass;
     const record: (T.Eval & { nodes: number }) | null =
       e && (!stop || job.pass === 0 || kept)
         ? {
             ...e,
             kind: kept ? 'complete' : kind,
             nodes: kept ? Math.max(searched, reached) : stop ? searched : run.budget,
+            ...(pass === undefined ? {} : { pass }),
           }
         : null;
     jobs.inc({ ...labels, outcome: record ? 'recorded' : e ? 'discarded' : 'empty' });
@@ -951,7 +956,14 @@ export class Scheduler {
         depth: lines[0]?.depth ?? 0,
         nps: this.npsOf(run, 'main'),
         lines,
-        multi: others ? { depth: others[0]?.depth ?? 0, nps: this.npsOf(run, 'multi'), lines: others } : null,
+        multi: others
+          ? {
+              depth: others[0]?.depth ?? 0,
+              nps: this.npsOf(run, 'multi'),
+              nodes: run.multi!.nodes ?? undefined,
+              lines: others,
+            }
+          : null,
         startedAt: run.startedAt,
         tier,
         pass,

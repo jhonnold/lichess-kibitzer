@@ -49,13 +49,23 @@ export function toEval(
     kind,
     bestmove: r.bestmove === '(none)' ? null : r.bestmove,
     lines,
-    multi: others.length ? { depth: others[0].depth, lines: others } : null,
+    multi: others.length ? multiLines(others, multi?.info?.nodes) : null,
   };
 }
 
+const multiLines = (lines: T.PvLine[], nodes: number | null | undefined): T.MultiLines => ({
+  depth: lines[0].depth,
+  lines,
+  ...(nodes != null ? { nodes } : {}),
+});
+
 /** A Provisional eval from a search's lines so far (main copy's `lines`, multi copy's `others`), for a paused search.
- *  null when there is no main line yet. */
-export function evalOfLines(lines: T.PvLine[], others: T.PvLine[] = []): T.Eval | null {
+ *  null when there is no main line yet. multiNodes: the multi copy's nodes so far. */
+export function evalOfLines(
+  lines: T.PvLine[],
+  others: T.PvLine[] = [],
+  multiNodes: number | null = null,
+): T.Eval | null {
   if (!lines.length) return null;
   return {
     score: lines[0].score,
@@ -63,6 +73,6 @@ export function evalOfLines(lines: T.PvLine[], others: T.PvLine[] = []): T.Eval 
     kind: 'provisional',
     bestmove: lines[0].move || null,
     lines,
-    multi: others.length ? { depth: others[0].depth, lines: others } : null,
+    multi: others.length ? multiLines(others, multiNodes) : null,
   };
 }
