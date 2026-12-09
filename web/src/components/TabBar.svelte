@@ -1,8 +1,10 @@
 <script lang="ts">
   import type { NavLink, Tab } from '$shared/route';
 
-  // Phone navigation (<700px); the top bar's tabs and the Event header's are hidden there.
-  const { links }: { links: NavLink[] } = $props();
+  // Phone navigation (<700px): Events, Overview, Game (Admin is in the phone bar's ⋯ menu, and the top bar on other
+  // pages). On the Events page Overview and Game open the Primary.
+  const { links: all }: { links: NavLink[] } = $props();
+  const links = $derived(all.filter((l) => l.tab !== 'admin'));
   const ICON: Record<Tab, string> = {
     events: 'M4 6h16M4 12h16M4 18h16',
     board: 'M4 4h16v16H4zM4 12h16M12 4v16',

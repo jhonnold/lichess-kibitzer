@@ -302,16 +302,10 @@
     margin: 0 4px;
     background: var(--line);
   }
-  /* Phone: the tab bar at the bottom has Overview and Game. */
+  /* Phone: the phone bar (PhoneBar) and the tab bar take over. */
   @media (max-width: 699px) {
-    .tabs {
+    .header {
       display: none;
-    }
-    .top {
-      padding: 10px 12px;
-    }
-    .games {
-      padding: 8px 12px;
     }
   }
   /* Middle breakpoint: the games row wraps (the chips take a row of their own). */

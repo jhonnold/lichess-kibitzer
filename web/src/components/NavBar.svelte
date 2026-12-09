@@ -13,8 +13,9 @@
     connected: boolean;
     query: string;
     switchTo: (tourId: string) => string;
+    phone: boolean; // shown on a phone too (an Event page has the phone bar instead)
   };
-  const { page, events, current, stream, connected, query, switchTo }: Props = $props();
+  const { page, events, current, stream, connected, query, switchTo, phone }: Props = $props();
   const items = $derived(liveMenu(events, current));
 
   let open = $state(false);
@@ -42,7 +43,7 @@
 <svelte:document onclick={onDoc} />
 <svelte:window onkeydown={onKey} onhashchange={close} />
 
-<header>
+<header class:phone>
   <a class="logo" href={`#/${query}`}>
     <svg width="22" height="22" viewBox="0 0 22 22" aria-hidden="true">
       <rect x="1" y="1" width="20" height="20" rx="5" fill="none" stroke="currentColor" stroke-width="1.6" />
@@ -100,7 +101,7 @@
   <span class="status" title={status.title}>
     <i class:bad={status.bad}></i><span class="label">{status.text}</span>
   </span>
-  <a class="tab wide" href={ADMIN_HASH} aria-current={page === 'admin' ? 'page' : undefined}>
+  <a class="tab" href={ADMIN_HASH} aria-label="Admin" aria-current={page === 'admin' ? 'page' : undefined}>
     <svg
       width="16"
       height="16"
@@ -114,7 +115,7 @@
       <circle cx="12" cy="12" r="3" /><path
         d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"
       />
-    </svg>Admin
+    </svg><span class="label">Admin</span>
   </a>
 </header>
 
@@ -276,9 +277,15 @@
       height: var(--barH);
       padding: 0 12px;
     }
-    .wide,
-    .status .label {
+    header:not(.phone) {
       display: none;
+    }
+    .wide,
+    .label {
+      display: none;
+    }
+    .tab {
+      height: var(--barH);
     }
     .status {
       margin-right: 0;

@@ -6,6 +6,7 @@
   import Events from './pages/Events.svelte';
   import EventHeader from './components/EventHeader.svelte';
   import NavBar from './components/NavBar.svelte';
+  import PhoneBar from './components/PhoneBar.svelte';
   import TabBar from './components/TabBar.svelte';
   import { ArchiveStore, IndexStore } from '$lib/archive.svelte';
   import { LiveStore } from '$lib/live.svelte';
@@ -206,9 +207,20 @@
       connected={store.connected}
       {query}
       switchTo={(t) => switchHref(route, t, query)}
+      phone={!header}
     />
     {#if header}
       <EventHeader {...header} {overview} game={back} {layout} {query} />
+      <PhoneBar
+        event={header.event}
+        round={header.round}
+        chip={header.chip}
+        options={header.options}
+        game={header.view === 'board'}
+        lichess={header.row?.lichess ?? null}
+        {layout}
+        {query}
+      />
     {/if}
   {/if}
   <div class="page">
