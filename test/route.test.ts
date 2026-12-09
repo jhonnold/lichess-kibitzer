@@ -12,7 +12,6 @@ import {
   navLinks,
   overviewToggle,
   parseHash,
-  resolveRoute,
   ROUND_HASH,
   roundHash,
   routeTour,
@@ -27,8 +26,10 @@ const viewer = (board: number | null, ply: number | null = null) => ({
   params: {},
 });
 
+const home = { route: { page: 'events' }, params: {} };
+
 describe('parseHash', () => {
-  it.each(['', '#', '#/'])('%j is the Viewer, default Board', (h) => expect(parseHash(h)).toEqual(viewer(null)));
+  it.each(['', '#', '#/'])('%j is the Events page', (h) => expect(parseHash(h)).toEqual(home));
 
   it('reads the Board number', () => expect(parseHash('#/board/3')).toEqual(viewer(3)));
 
@@ -42,7 +43,7 @@ describe('parseHash', () => {
     '#/board/3/012',
     '#/board/3/-1',
     '#/board/3/1/2',
-  ])('%j falls back to the default Board', (h) => expect(parseHash(h)).toEqual(viewer(null)));
+  ])('%j falls back to the Events page', (h) => expect(parseHash(h)).toEqual(home));
 
   it('reads a ply after the Board, 0 included', () => {
     expect(parseHash('#/board/3/12')).toEqual(viewer(3, 12));
@@ -68,18 +69,18 @@ describe('parseHash', () => {
     });
   });
 
-  it('#/round is the overview, with or without a query; #/roundx is the default Board', () => {
+  it('#/round is the overview, with or without a query; #/roundx is the Events page', () => {
     expect(parseHash(ROUND_HASH)).toEqual({ route: { page: 'round', tourId: null, roundId: null }, params: {} });
     expect(parseHash('#/round?chrome=0')).toEqual({
       route: { page: 'round', tourId: null, roundId: null },
       params: { chrome: '0' },
     });
-    expect(parseHash('#/roundx')).toEqual(viewer(null));
+    expect(parseHash('#/roundx')).toEqual(home);
   });
 
-  it('#/archive is the list, with a query; bad ids and shapes fall back to it', () => {
-    expect(parseHash('#/archive')).toEqual({ route: { page: 'archive' }, params: {} });
-    expect(parseHash('#/archive?x=1')).toEqual({ route: { page: 'archive' }, params: { x: '1' } });
+  it('#/archive redirects to the Events page, the query kept; bad ids and shapes too', () => {
+    expect(parseHash('#/archive')).toEqual({ ...home, redirect: '#/' });
+    expect(parseHash('#/archive?x=1')).toEqual({ ...home, params: { x: '1' }, redirect: '#/?x=1' });
     for (const bad of [
       'abc/ABCDEFG1',
       '../abcdefgh',
@@ -91,7 +92,7 @@ describe('parseHash', () => {
       'abcdefgh/ABCDEFG1/ply/3',
       '',
     ])
-      expect(parseHash(`#/archive/${bad}`).route).toEqual({ page: 'archive' });
+      expect(parseHash(`#/archive/${bad}`)).toEqual({ ...home, redirect: '#/' });
   });
 
   it('#/archive/T/R[/board/n[/ply]] resolves to that Round, and redirects to #/e/T/r/R…, the query kept', () => {
@@ -115,7 +116,7 @@ describe('parseHash', () => {
       params: { chrome: '0' },
     });
     for (const bad of ['r/abc', 'r/ABCDEFG1/round', 'r/ABCDEFG1/board/0', 'r/', 'r/ABCDEFG1/x'])
-      expect(parseHash(`#/e/${T}/${bad}`).route).toEqual(viewer(null).route);
+      expect(parseHash(`#/e/${T}/${bad}`).route).toEqual(home.route);
   });
 
   it('eventRoundHash, with and without a Board; parse round-trips', () => {
@@ -174,7 +175,17 @@ describe('parseHash', () => {
     `#/e/${T}/round/1`,
     `#/e/${T}/board/3/012`,
     `#/e/${T}/x`,
-  ])('%j falls back to the default Board of the Primary', (h) => expect(parseHash(h)).toEqual(viewer(null)));
+  ])('%j falls back to the Events page', (h) => expect(parseHash(h)).toEqual(home));
+
+  it('#/?chrome=0 (and an unknown form with it) stays on the Primary Viewer, its default Board', () => {
+    expect(parseHash('#/?chrome=0')).toEqual({ ...viewer(null), params: { chrome: '0' } });
+    expect(parseHash('#/archive?chrome=0')).toEqual({
+      ...viewer(null),
+      params: { chrome: '0' },
+      redirect: '#/?chrome=0',
+    });
+    expect(parseHash('#/?flip=1').route).toEqual({ page: 'events' });
+  });
 
   it('boardHash, roundHash and homeHash with an Event; null keeps the old form', () => {
     expect(boardHash(3, undefined, T)).toBe(`#/e/${T}/board/3`);
@@ -202,7 +213,9 @@ describe('parseHash', () => {
       ply: null,
     });
     expect(parseHash(roundHash(t)).route).toEqual({ page: 'round', tourId: t, roundId: null });
-    expect(parseHash(homeHash(t)).route).toEqual({ page: 'viewer', tourId: t, roundId: null, board: null, ply: null });
+    expect(parseHash(homeHash(t)).route).toEqual(
+      t === null ? { page: 'events' } : { page: 'viewer', tourId: t, roundId: null, board: null, ply: null },
+    );
     expect(boardHash(3, 12, t).includes('/e/')).toBe(t !== null);
   });
 });
@@ -221,14 +234,14 @@ describe('stream tour and back links', () => {
     expect(routeTour(at(`#/e/${T}/r/ABCDEFG1/board/2`), false)).toBe(T); // its Event's Current Round
   });
 
-  it('backHash: the last Board of this stream tour, else the Event home', () => {
+  it('backHash: the last Board of this stream tour, else the Event home (the Primary: its first Board)', () => {
     expect(backHash({ tour: T, board: 3 }, T)).toBe(`#/e/${T}/board/3`);
     expect(backHash({ tour: null, board: 3 }, null)).toBe('#/board/3');
     expect(backHash({ tour: 'zzzzzzzz', board: 3 }, T)).toBe(`#/e/${T}`);
-    expect(backHash({ tour: T, board: 3 }, null)).toBe('#/');
+    expect(backHash({ tour: T, board: 3 }, null)).toBe('#/board/1');
     expect(backHash({ tour: T, board: null }, T)).toBe(`#/e/${T}`);
-    expect(backHash(null, null)).toBe('#/');
-    // several Events: the Primary's `#/` is the list, so a Board link instead
+    expect(backHash(null, null)).toBe('#/board/1');
+    // the Primary's `#/` is the Events page, so a Board link instead
     expect(backHash(null, null, 2)).toBe('#/board/2');
     expect(backHash({ tour: null, board: null }, null, 1)).toBe('#/board/1');
     expect(backHash({ tour: null, board: 3 }, null, 1)).toBe('#/board/3');
@@ -282,71 +295,37 @@ describe('layoutOf', () => {
     expect(layoutOf({ chrome: '1', panel: 'x', arrows: 'x', flip: '2', bg: 'red' })).toEqual(defaults));
 });
 
-describe('navLinks', () => {
+describe('navLinks, tabOf, switchHref', () => {
   const at = (hash: string) => parseHash(hash).route;
 
-  it('puts each route in its section; a past Round is in the Archive', () => {
+  it('puts each route in its section', () => {
     expect(['#/', '#/board/3/12', '#/round', '#/archive', '#/admin'].map((h) => tabOf(at(h)))).toEqual([
-      'board',
+      'events',
       'board',
       'round',
-      'archive',
+      'events',
       'admin',
     ]);
-    expect(tabOf(at(`#/e/${T}/r/ABCDEFGH/board/2`), true)).toBe('archive');
-    expect(tabOf(at(`#/e/${T}/r/ABCDEFGH/board/2`), false)).toBe('board');
+    expect(tabOf(at(`#/e/${T}/r/ABCDEFGH/board/2`))).toBe('board');
+    expect(tabOf(at(`#/e/${T}/r/ABCDEFGH`))).toBe('round');
   });
 
-  it('marks the current section and keeps the streaming params on Board and Round only', () => {
-    const links = navLinks(at('#/round?flip=1'), '#/board/2?flip=1', '?flip=1');
+  it('Events, Overview, Game, Admin: marks the current one; Events keeps the streaming params, Admin drops them', () => {
+    const links = navLinks(at('#/round?flip=1'), '#/board/2?flip=1', '#/round?flip=1', '?flip=1');
     expect(links).toEqual([
-      { tab: 'board', label: 'Board', href: '#/board/2?flip=1', current: false },
-      { tab: 'round', label: 'Round', href: '#/round?flip=1', key: 'o', current: true },
-      { tab: 'archive', label: 'Archive', href: '#/archive', current: false },
+      { tab: 'events', label: 'Events', href: '#/?flip=1', current: false },
+      { tab: 'round', label: 'Overview', href: '#/round?flip=1', key: 'o', current: true },
+      { tab: 'board', label: 'Game', href: '#/board/2?flip=1', key: 'o', current: false },
       { tab: 'admin', label: 'Admin', href: '#/admin', current: false },
     ]);
+    expect(navLinks({ page: 'events' }, '#/board/1', '#/round', '')[0].current).toBe(true);
   });
 
-  it('Round link follows the Event; tabs of e-routes', () => {
-    const links = navLinks(at(`#/e/${T}/round?flip=1`), `#/e/${T}/board/2?flip=1`, '?flip=1', T);
-    expect(links[0].href).toBe(`#/e/${T}/board/2?flip=1`);
-    expect(links[1]).toEqual({ tab: 'round', label: 'Round', href: `#/e/${T}/round?flip=1`, key: 'o', current: true });
-    expect(tabOf(at(`#/e/${T}/board/2`))).toBe('board');
-    expect(tabOf(at(`#/e/${T}/round`))).toBe('round');
-  });
-});
-
-describe('resolveRoute', () => {
-  const res = (h: string, n: number) => resolveRoute(parseHash(h), n);
-  it('bare #/ is the Events list only with more than one Event', () => {
-    expect([0, 1].map((n) => res('#/', n).page)).toEqual(['viewer', 'viewer']);
-    expect(res('#/', 2)).toEqual({ page: 'events' });
-    expect(res('#/?flip=1', 2)).toEqual({ page: 'events' });
-  });
-  it('a latched decision beats the live Event count', () => {
-    expect(resolveRoute(parseHash('#/'), 2, false)).toEqual(viewer(null).route);
-    expect(resolveRoute(parseHash('#/'), 1, true)).toEqual({ page: 'events' });
-    expect(resolveRoute(parseHash('#/board/1'), 1, true)).toEqual(parseHash('#/board/1').route);
-  });
-  it('#/?chrome=0 stays on the Primary Viewer', () => expect(res('#/?chrome=0', 2)).toEqual(viewer(null).route));
-  it('other routes are unchanged', () => {
-    for (const h of ['#/board/1', `#/e/${T}`, `#/e/${T}/round`, '#/round', '#/admin', '#/archive'])
-      expect(res(h, 2)).toEqual(parseHash(h).route);
-  });
-  it('the events page is its own section and has no stream Event', () => {
-    expect(tabOf({ page: 'events' })).toBe('events');
+  it('the events page has no stream Event and no overview toggle', () => {
     expect(routeTour({ page: 'events' })).toBeUndefined();
     expect(overviewToggle({ page: 'events' }, '#/board/1', '')).toBeNull();
   });
-});
 
-describe('navLinks multi, switchHref', () => {
-  it('multi adds an Events link first, keeping the streaming params', () => {
-    const links = navLinks({ page: 'events' }, '#/board/2?flip=1', '?flip=1', null, true);
-    expect(links).toHaveLength(5);
-    expect(links[0]).toEqual({ tab: 'events', label: 'Events', href: '#/?flip=1', current: true });
-    expect(navLinks({ page: 'events' }, '#/', '')).toHaveLength(4);
-  });
   it('switchHref: the round page stays on the round page, others go to the Event home', () => {
     const at = (h: string) => parseHash(h).route;
     expect(switchHref(at(`#/e/${T}/round`), 'bcdefghi', '?q=1')).toBe('#/e/bcdefghi/round?q=1');

@@ -1,13 +1,12 @@
 <script lang="ts">
   import type { NavLink, Tab } from '$shared/route';
 
-  // Phone navigation (<700px); the app bar's tabs and Admin link are hidden there.
+  // Phone navigation (<700px); the top bar's tabs and the Event header's are hidden there.
   const { links }: { links: NavLink[] } = $props();
   const ICON: Record<Tab, string> = {
     events: 'M4 6h16M4 12h16M4 18h16',
     board: 'M4 4h16v16H4zM4 12h16M12 4v16',
     round: 'M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z',
-    archive: 'M3 5h18v4H3zM5 9v10h14V9M10 13h4',
     admin:
       'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM19 12l2-1-1-3-2 .3-1.5-1.5L17 5l-3-1-1 2h-2L10 4 7 5l.5 1.8L6 8.3 4 8l-1 3 2 1-2 1 1 3 2-.3 1.5 1.5L7 19l3 1 1-2h2l1 2 3-1-.5-1.8 1.5-1.5 2 .3 1-3z',
   };

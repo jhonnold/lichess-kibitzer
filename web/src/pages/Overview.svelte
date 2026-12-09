@@ -67,10 +67,7 @@
   <main>
     {#if layout.chrome}
       <header>
-        <div>
-          {#if snap.event}<p class="event">{snap.event.name}</p>{/if}
-          <h1>{snap.round.name}</h1>
-        </div>
+        <h1>{snap.round.name}</h1>
         <p class="summary">
           <span>{snap.round.boards.length} {snap.round.boards.length === 1 ? 'board' : 'boards'}</span>
           {#if !ctx || tracked.length}<span>{tracked.length} tracked</span>{/if}
@@ -119,11 +116,6 @@
     gap: 12px 24px;
     max-width: 1440px;
     margin: 0 auto 16px;
-  }
-  .event {
-    margin: 0 0 2px;
-    color: var(--muted);
-    font-size: 13px;
   }
   h1 {
     margin: 0;

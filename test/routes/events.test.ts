@@ -70,7 +70,8 @@ describe('GET /api/events', () => {
     state.startRound(round, null);
     for (let d = 1; d <= 10; d++) site.setSearch(search(d), 't');
     state.setEval('g', 0, ev, state.epoch('g'));
-    await vi.waitFor(() => expect(c.events.at(-1)?.type).toBe('ply'));
+    await vi.waitFor(() => expect(c.events.at(-1)?.type).toBe('events')); // the ply, then the summaries (its top eval)
+    expect(c.events.at(-2)?.type).toBe('ply');
     for (let d = 11; d <= 20; d++) site.setSearch(search(d), 't');
     await vi.waitFor(() => expect(c.events.at(-1)).toEqual({ type: 'search', search: search(20) }));
     const types = c.events.map((e) => e.type);

@@ -7,13 +7,13 @@
   import EvalBar from '../components/EvalBar.svelte';
   import EvalGraph from '../components/EvalGraph.svelte';
   import MoveList from '../components/MoveList.svelte';
-  import BoardStrip from '../components/BoardStrip.svelte';
   import PlayerBar from '../components/PlayerBar.svelte';
   import { arrows } from '$shared/arrows';
   import { boardHref, homeHash, type Layout } from '$shared/route';
   import { gameTitle } from '$shared/title';
   import type { SnapSource } from '$lib/live.svelte';
   import { session } from '$lib/admin.svelte';
+  import { prefs } from '$lib/prefs.svelte';
   import { adminApi, ApiError } from '$lib/admin-api';
   import type { ArchiveCtx } from '$shared/archive';
   import { deepAction, deepSearchAt, type DeepMode } from '$shared/deep';
@@ -38,7 +38,6 @@
     countdown,
     archivedResult,
     formatResult,
-    lichessUrl,
     panelInfo,
     selectedBoard,
     statusLine,
@@ -188,41 +187,13 @@
   const mat = $derived(view && material(view.position.fen));
   const toMove = (color: Color) => !ctx && live && !!view?.live && view.position.turn === color;
 
-  const ARROWS_KEY = 'kibitzer.arrows';
-  let showArrows = $state(
-    (() => {
-      try {
-        return localStorage.getItem(ARROWS_KEY) !== '0';
-      } catch {
-        return true;
-      }
-    })(),
-  );
   // ?arrows=0|1|evals overrides the stored on/off; evals: an eval tag on each arrow's square.
-  const arrowsMode = $derived(layout.arrows ?? (showArrows ? 'on' : 'off'));
+  const arrowsMode = $derived(layout.arrows ?? (prefs.arrows ? 'on' : 'off'));
   const arrowsOn = $derived(arrowsMode !== 'off');
   // No panel (own moves, a ply without lines) → no arrows.
   const shapes = $derived(arrowsOn && panel && view ? arrows(panel.lines, view.position.turn, panel.main) : []);
 
-  const FLIP_KEY = 'kibitzer.flip';
-  let flipped = $state(
-    (() => {
-      try {
-        return localStorage.getItem(FLIP_KEY) === '1';
-      } catch {
-        return false;
-      }
-    })(),
-  );
-  const orientation = $derived((layout.flip ?? flipped) ? 'black' : 'white');
-  function flip() {
-    flipped = !flipped;
-    try {
-      localStorage.setItem(FLIP_KEY, flipped ? '1' : '0');
-    } catch {
-      // storage unavailable: the choice lasts until reload
-    }
-  }
+  const orientation = $derived((layout.flip ?? prefs.flipped) ? 'black' : 'white');
 
   function onKey(e: KeyboardEvent) {
     const t = e.target as HTMLElement | null;
@@ -234,20 +205,12 @@
       /^(INPUT|TEXTAREA|SELECT)$/.test(t?.tagName ?? '')
     )
       return;
-    if (e.key === 'f' || e.key === 'F') return flip();
-    if (e.key === 'a' || e.key === 'A') return toggleArrows();
+    if (e.key === 'f' || e.key === 'F') return prefs.flip();
+    if (e.key === 'a' || e.key === 'A') return prefs.toggleArrows();
     const next = step(e.key);
     if (!next) return;
     e.preventDefault();
     cursor = next;
-  }
-  function toggleArrows() {
-    showArrows = !showArrows;
-    try {
-      localStorage.setItem(ARROWS_KEY, showArrows ? '1' : '0');
-    } catch {
-      // storage unavailable: the choice lasts until reload
-    }
   }
   /** Where a step key (or its button) moves the Cursor; null for other keys. */
   function step(key: string): Cursor | null {
@@ -324,67 +287,6 @@
     : cursorNote(view, game.plies, !!ctx)}
   <main class="viewer" class:nopanel={!layout.panel} class:stream={!layout.chrome}>
     {#if layout.chrome}
-      <div class="strip">
-        <BoardStrip {boards} selected={game.board} {ctx} {query} {tourId} {roundId} />
-        <div class="tools">
-          <button
-            type="button"
-            class="tool"
-            aria-pressed={orientation === 'black'}
-            onclick={flip}
-            title="Flip board (f)"
-          >
-            <svg
-              width="14"
-              height="14"
-              viewBox="0 0 24 24"
-              aria-hidden="true"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="2"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-            >
-              <path d="M7 4v16M7 20l-3-3M7 20l3-3M17 20V4M17 4l-3 3M17 4l3 3" />
-            </svg>
-            Flip<kbd>f</kbd>
-          </button>
-          <button type="button" class="tool" aria-pressed={arrowsOn} onclick={toggleArrows} title="Engine arrows (a)">
-            <svg
-              width="14"
-              height="14"
-              viewBox="0 0 24 24"
-              aria-hidden="true"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="2"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-            >
-              <path d="M5 19 19 5M19 5h-7M19 5v7" />
-            </svg>
-            Arrows<kbd>a</kbd>
-          </button>
-          {#if snap.round}
-            <a class="tool" href={lichessUrl(snap.round.roundId, game.id)} target="_blank" rel="noopener">
-              Open on Lichess
-              <svg
-                width="12"
-                height="12"
-                viewBox="0 0 24 24"
-                aria-hidden="true"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="2"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-              >
-                <path d="M14 4h6v6M20 4l-9 9M18 14v6H4V6h6" />
-              </svg>
-            </a>
-          {/if}
-        </div>
-      </div>
       {#if missing || (!ctx && (upcoming || !store.connected || snap.stream === 'reconnecting'))}
         <div class="banners">
           {#if missing}<div class="banner warn">No board {board} in this Round · showing board {game.board}</div>{/if}
@@ -538,20 +440,6 @@
     display: flex;
     flex-direction: column;
   }
-  .strip {
-    display: grid;
-    flex: none;
-    grid-template-columns: minmax(0, 1fr) auto;
-    align-items: start;
-    gap: 8px 12px;
-    padding: 8px 16px;
-    border-bottom: 1px solid var(--surface3);
-  }
-  .tools {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-  }
   .tool {
     display: inline-flex;
     align-items: center;
@@ -569,9 +457,6 @@
   }
   .tool:hover {
     border-color: var(--muted);
-  }
-  .tool[aria-pressed='true'] {
-    border-color: var(--accent);
   }
   .banners {
     display: flex;
@@ -830,13 +715,6 @@
     .viewer {
       overflow-y: auto;
     }
-    .strip {
-      grid-template-columns: minmax(0, 1fr);
-    }
-    .strip > :global(nav) {
-      margin: 0 -16px;
-      padding: 0 16px;
-    }
     .body {
       flex: none;
       flex-direction: column;
@@ -866,16 +744,6 @@
 
   /* Phone (<700px): full-width board, a horizontal eval bar, one panel group at a time, big step buttons. */
   @media (max-width: 699px) {
-    .strip {
-      padding: 8px 12px;
-    }
-    .strip > :global(nav) {
-      margin: 0 -12px;
-      padding: 0 12px;
-    }
-    .tool kbd {
-      display: none;
-    }
     .banners {
       padding: 8px 12px 0;
     }

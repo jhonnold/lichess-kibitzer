@@ -122,7 +122,8 @@ export class SiteState extends EventEmitter<SiteEvents> {
     );
   }
 
-  /** Every Event as the Viewers list it, in registration order. */
+  /** Every Event as the Viewers list it, in registration order. An Event's summary changes (and is published) with
+   *  each move or stored eval of its first Tracked Boards. */
   summaries(): T.EventSummary[] {
     const primary = this.primary;
     return this.events.map((rs) => {
@@ -135,6 +136,8 @@ export class SiteState extends EventEmitter<SiteEvents> {
         round: round && { roundId: round.roundId, name: round.name, startsAt: round.startsAt },
         live: tracked.some((b) => boardState(b) === 'live'),
         tracked: tracked.length,
+        boards: round?.boards.length ?? 0,
+        top: tracked.slice(0, T.TOP_BOARDS).map(topBoard),
         ...rs.schedule,
       };
     });
@@ -292,3 +295,12 @@ export class SiteState extends EventEmitter<SiteEvents> {
     this.#stateSaving = this.store.save(state).catch((err: unknown) => console.error('site-state: save failed', err));
   }
 }
+
+const topBoard = (b: T.Board): T.TopBoard => ({
+  board: b.board,
+  white: b.white.name,
+  black: b.black.name,
+  result: b.result,
+  ply: b.plies.length - 1,
+  score: b.plies.findLast((p) => p.eval)?.eval?.score ?? null,
+});
