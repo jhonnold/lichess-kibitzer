@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { RoundOption } from '$shared/events';
+  import RoundList from './RoundList.svelte';
 
   // The Round picker: a button naming the Round on screen, opening the Event's Rounds (Current Round first, then the
   // past ones, newest first).
@@ -37,16 +38,7 @@
     </svg>
   </button>
   {#if open}
-    <div class="list" role="listbox" aria-label="Rounds">
-      {#each options as r (r.roundId)}
-        <a role="option" href={r.href + query} aria-selected={r.selected}>
-          <span class="what"><b>{r.name}</b><span>{r.meta}</span></span>
-          {#if r.chip}<span class="chip" class:live={r.chip.live} class:result={!r.chip.live}>{r.chip.text}</span>{/if}
-        </a>
-      {:else}
-        <p class="none">No other Rounds</p>
-      {/each}
-    </div>
+    <div class="drop"><RoundList {options} {query} /></div>
   {/if}
 </div>
 
@@ -87,17 +79,13 @@
     background: var(--liveBg);
     color: var(--liveText);
   }
-  .chip.result {
-    font: 600 11px var(--fontMono);
-    letter-spacing: 0;
-  }
   i {
     width: 6px;
     height: 6px;
     border-radius: 50%;
     background: var(--live);
   }
-  .list {
+  .drop {
     position: absolute;
     top: 38px;
     left: 0;
@@ -111,37 +99,5 @@
     border-radius: var(--radius);
     background: var(--surface);
     box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
-  }
-  a {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    padding: 8px 10px;
-    border-radius: var(--radiusS);
-    color: var(--text);
-    text-decoration: none;
-  }
-  a:hover {
-    background: var(--surface3);
-  }
-  a[aria-selected='true'] {
-    background: var(--accentBg);
-  }
-  .what {
-    display: flex;
-    flex: 1;
-    flex-direction: column;
-    min-width: 0;
-  }
-  .what b {
-    font-weight: 600;
-  }
-  .what span {
-    color: var(--muted);
-    font-size: 12px;
-  }
-  .none {
-    margin: 8px 10px;
-    color: var(--muted);
   }
 </style>

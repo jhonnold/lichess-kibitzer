@@ -4,6 +4,7 @@
   import type { Score } from '$shared/accuracy';
   import Board from '../components/Board.svelte';
   import EnginePanel from '../components/EnginePanel.svelte';
+  import { engineStats, formatLine, formatScore } from '$lib/format';
   import EvalBar from '../components/EvalBar.svelte';
   import EvalGraph from '../components/EvalGraph.svelte';
   import MoveList from '../components/MoveList.svelte';
@@ -231,14 +232,14 @@
     if (next) cursor = next;
   };
 
-  // Phone: one panel card group at a time.
-  type Pane = 'engine' | 'moves' | 'game';
-  let pane = $state<Pane>('engine');
-  const PANES: [Pane, string][] = [
-    ['engine', 'Engine'],
+  // Phone: one panel card at a time (the eval strip above the board has the main engine; the head card stays below).
+  type Pane = 'moves' | 'lines' | 'graph';
+  let pane = $state<Pane>('moves');
+  const panes = $derived<[Pane, string][]>([
     ['moves', 'Moves'],
-    ['game', 'Game'],
-  ];
+    ['lines', panel?.lines.length ? `Lines engine · MultiPV ${panel.lines.length}` : 'Lines engine'],
+    ['graph', 'Graph'],
+  ]);
 </script>
 
 <svelte:window onkeydown={onKey} />
@@ -303,8 +304,26 @@
 
     <div class="body">
       <div class="boardCol">
-        <div class="hbar"><EvalBar score={bar.score} dim={bar.dim || view.inBranch} horizontal /></div>
         {@render playerBar(orientation === 'black' ? 'white' : 'black')}
+        {#if layout.chrome}
+          <div class="evalStrip">
+            <span class="pill" class:dim={bar.dim || view.inBranch}>{bar.score ? formatScore(bar.score) : '–'}</span>
+            <span class="what">
+              {#if panel?.main}
+                <span class="line">
+                  <span class="muted">Best</span> <b>{formatLine(panel.ply, panel.main.san.slice(0, 1))}</b>
+                  {#if panel.main.san.length > 1}<span class="pv">
+                      {formatLine(panel.ply + 1, panel.main.san.slice(1))}
+                    </span>{/if}
+                </span>
+                <span class="stats">Main engine · {engineStats(panel.depth, panel.nodes, null)}</span>
+              {:else}
+                <span class="line muted">{status?.text ?? 'No engine output'}</span>
+              {/if}
+            </span>
+          </div>
+        {/if}
+        <div class="hbar"><EvalBar score={bar.score} dim={bar.dim || view.inBranch} horizontal /></div>
         <div class="boardRow">
           <EvalBar score={bar.score} dim={bar.dim || view.inBranch} flip={orientation === 'black'} />
           <div class="board">
@@ -318,19 +337,13 @@
           </div>
         </div>
         {@render playerBar(orientation === 'black' ? 'black' : 'white')}
-        {#if layout.chrome}
-          <div class="phoneSteps">
-            <span class="note" class:moved={view.behind > 0}>{note}</span>
-            {@render stepButtons(true)}
-          </div>
-        {/if}
       </div>
 
       {#if layout.panel}
         <aside class="p-{pane}">
           {#if layout.chrome}
             <div class="panes" role="tablist" aria-label="Panel">
-              {#each PANES as [id, label] (id)}
+              {#each panes as [id, label] (id)}
                 <button type="button" role="tab" aria-selected={pane === id} onclick={() => (pane = id)}>
                   {label}
                 </button>
@@ -338,7 +351,7 @@
             </div>
           {/if}
 
-          <section class="card head" data-pane="game">
+          <section class="card head">
             <div class="title">
               <h1>{ctx ? 'Archived' : upcoming ? 'Upcoming' : live ? 'Live' : 'Game over'}</h1>
               {#if ctx}<span class="result" class:word={game.result === '*'}>
@@ -372,9 +385,14 @@
             {#if game.opening}<p class="opening" title={game.opening}>{game.opening}</p>{/if}
           </section>
 
-          <div data-pane="engine"><EnginePanel info={panel} fen={view.position.fen} /></div>
+          <div class="wideOnly"><EnginePanel info={panel} fen={view.position.fen} /></div>
+          {#if layout.chrome}
+            <div class="phoneOnly" data-pane="lines">
+              <EnginePanel info={panel} fen={view.position.fen} linesOnly />
+            </div>
+          {/if}
 
-          <section class="card graph" data-pane="game" aria-label="Evaluation graph">
+          <section class="card graph" data-pane="graph" aria-label="Evaluation graph">
             <EvalGraph
               plies={game.plies}
               marks={analysis.marks}
@@ -416,6 +434,21 @@
             {/if}
           </section>
         </aside>
+      {/if}
+      {#if layout.chrome}
+        <div class="phoneSteps">
+          {@render stepButtons(true)}
+          <button
+            type="button"
+            class="toLive"
+            class:past={!!ctx}
+            aria-pressed={view.live}
+            title={note}
+            onclick={() => (cursor = toLive(view.cursor))}
+          >
+            {#if ctx}End{:else}<i></i>LIVE{/if}
+          </button>
+        </div>
       {/if}
     </div>
   </main>
@@ -507,7 +540,9 @@
     width: var(--boardW);
   }
   .hbar,
+  .evalStrip,
   .phoneSteps,
+  .phoneOnly,
   .panes {
     display: none;
   }
@@ -612,7 +647,7 @@
     white-space: nowrap;
     text-overflow: ellipsis;
   }
-  [data-pane='engine'] {
+  .wideOnly {
     flex: none;
   }
   .graph {
@@ -748,68 +783,168 @@
       padding: 8px 12px 0;
     }
     .body {
-      gap: 8px;
-      padding: 8px 12px 12px;
+      gap: 0;
+      padding: 0 0 12px;
     }
     .boardCol {
       --boardW: 100cqw;
       width: 100%;
     }
     .boardCol > :global(.player) {
-      padding-left: 0;
+      padding: 0 12px;
     }
     .boardRow > :global(.bar) {
       display: none;
     }
-    .hbar {
-      display: block;
-      margin-top: 4px;
-    }
-    .phoneSteps {
+    /* The main engine above the board: its eval in full, the best move and line, its depth and nodes. */
+    .evalStrip {
       display: flex;
       align-items: center;
-      justify-content: space-between;
-      gap: 12px;
-      padding-top: 8px;
+      gap: 10px;
+      height: 44px;
+      padding: 0 12px;
+      border-top: 1px solid var(--line);
+      background: var(--surface2);
     }
-    .stream .phoneSteps {
+    .evalStrip .pill {
+      flex: none;
+      min-width: 62px;
+      padding: 3px 8px;
+      border-radius: var(--radiusS);
+      background: var(--evalW);
+      color: var(--onLight);
+      font: 700 18px/1.2 var(--fontMono);
+      text-align: center;
+    }
+    .evalStrip .pill.dim {
+      opacity: 0.6;
+    }
+    .evalStrip .what {
+      display: flex;
+      flex: 1;
+      flex-direction: column;
+      gap: 1px;
+      min-width: 0;
+    }
+    .evalStrip .line {
+      overflow: hidden;
+      white-space: nowrap;
+      text-overflow: ellipsis;
+    }
+    .evalStrip b {
+      font-family: var(--fontMono);
+    }
+    .evalStrip .pv {
+      color: var(--muted);
+      font: 12px var(--fontMono);
+    }
+    .evalStrip .muted {
+      color: var(--muted);
+    }
+    .evalStrip .stats {
+      color: var(--dim);
+      font-size: 11px;
+    }
+    .hbar {
+      display: block;
+    }
+    .wideOnly {
       display: none;
     }
+    .phoneOnly {
+      display: block;
+    }
     aside {
+      display: grid;
+      flex: none;
       grid-template-columns: minmax(0, 1fr);
       gap: 8px;
+      padding: 4px 8px 0;
+      border-top: 0;
+    }
+    .head {
+      order: 1; /* below the pane */
     }
     .panes {
       display: grid;
-      grid-template-columns: repeat(3, minmax(0, 1fr));
-      gap: 2px;
+      grid-template-columns: 0.8fr 1.4fr 0.8fr;
+      gap: 4px;
       padding: 3px;
+      border: 1px solid var(--line);
       border-radius: var(--radius);
       background: var(--surface2);
     }
     .panes button {
-      min-height: 40px;
+      min-height: 30px;
+      padding: 0 4px;
+      overflow: hidden;
       border: 0;
       border-radius: var(--radiusS);
       background: none;
       color: var(--muted);
-      font: 600 14px var(--fontUi);
+      font: 600 12px var(--fontUi);
+      white-space: nowrap;
+      text-overflow: ellipsis;
       cursor: pointer;
     }
     .panes button[aria-selected='true'] {
-      background: var(--surface);
+      background: var(--surface3);
       color: var(--text);
     }
-    aside.p-engine > [data-pane]:not([data-pane='engine']),
     aside.p-moves > [data-pane]:not([data-pane='moves']),
-    aside.p-game > [data-pane]:not([data-pane='game']) {
+    aside.p-lines > [data-pane]:not([data-pane='lines']),
+    aside.p-graph > [data-pane]:not([data-pane='graph']) {
       display: none;
     }
     footer {
       display: none;
     }
     .moves {
-      height: 50dvh;
+      height: 220px;
+    }
+    .phoneSteps {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr)) 1.4fr;
+      gap: 6px;
+      order: 2;
+      padding: 8px 8px 0;
+    }
+    .phoneSteps .steps {
+      display: contents;
+    }
+    .phoneSteps .step {
+      width: auto;
+      height: 44px;
+      background: var(--surface);
+    }
+    .toLive {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      border: 0;
+      border-radius: var(--radiusS);
+      background: var(--liveBg);
+      color: var(--liveText);
+      font: 700 12px var(--fontUi);
+      letter-spacing: 0.04em;
+      cursor: pointer;
+    }
+    .toLive i {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--live);
+    }
+    .toLive.past {
+      background: var(--surface3);
+      color: var(--text);
+    }
+    .toLive[aria-pressed='true'] {
+      opacity: 0.6;
+    }
+    .stream .phoneSteps {
+      display: none;
     }
   }
 </style>

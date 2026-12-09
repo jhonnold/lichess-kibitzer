@@ -1,13 +1,13 @@
 <script lang="ts">
   import { play, type PanelInfo } from '$shared/viewer';
-  import { formatNodes } from '$shared/passes';
-  import { formatLine, formatScore } from '$lib/format';
+  import { engineStats as stats, formatLine, formatScore } from '$lib/format';
   import Board from './Board.svelte';
 
   // fen: the position at info.ply, which the lines are played from. Two sections, one per engine copy: the main
   // engine (MultiPV 1: the eval, accuracy and marks) and the Lines engine (MultiPV N, the same node budget).
-  type Props = { info: PanelInfo | null; fen: string };
-  const { info, fen }: Props = $props();
+  // linesOnly: the Lines engine alone (phone: the eval strip above the board has the main engine).
+  type Props = { info: PanelInfo | null; fen: string; linesOnly?: boolean };
+  const { info, fen, linesOnly = false }: Props = $props();
 
   let hovered = $state<number | 'main' | null>(null); // a Lines row, or the main line
   const pv = $derived(hovered === null ? undefined : (hovered === 'main' ? info?.main : info?.lines[hovered])?.san);
@@ -18,15 +18,6 @@
       return undefined; // a line that doesn't fit the board (stale after a move upsert): no preview
     }
   });
-  /** "d30 · 10M nodes · Pass 2" (deep analysis: "Deep"); a part not known is left out. */
-  const stats = (depth: number, nodes: number | null, pass: number | null) =>
-    [
-      depth ? `d${depth}` : null,
-      nodes === null ? null : `${formatNodes(nodes)} nodes`,
-      pass === null ? null : pass >= 2 ? 'Deep' : `Pass ${pass + 1}`,
-    ]
-      .filter(Boolean)
-      .join(' · ');
   const n = $derived(info?.lines.length ?? 0);
 </script>
 
@@ -35,32 +26,34 @@
 {/snippet}
 
 <div class="engines" aria-label="Engine lines">
-  <section class="card" aria-labelledby="eng-main">
-    <header>
-      <span class="badge main">MAIN ENGINE</span>
-      <h3 id="eng-main">Depth focus · 1 line</h3>
-      {#if info}<span class="stats">{stats(info.depth, info.nodes, info.pass)}</span>{/if}
-    </header>
-    {#if info?.main}
-      {@const main = info.main}
-      <div
-        class="mainLine"
-        role="group"
-        aria-label="Main line"
-        onmouseenter={() => (hovered = 'main')}
-        onmouseleave={() => (hovered = null)}
-      >
-        <span class="eval">{formatScore(main.score)}</span>
-        <div class="best">
-          <span class="bestMove">Best <b>{formatLine(info.ply, main.san.slice(0, 1))}</b></span>
-          {#if main.san.length > 1}<span class="pv full">{@render moves(info.ply + 1, main.san.slice(1))}</span>{/if}
+  {#if !linesOnly}
+    <section class="card" aria-labelledby="eng-main">
+      <header>
+        <span class="badge main">MAIN ENGINE</span>
+        <h3 id="eng-main">Depth focus · 1 line</h3>
+        {#if info}<span class="stats">{stats(info.depth, info.nodes, info.pass)}</span>{/if}
+      </header>
+      {#if info?.main}
+        {@const main = info.main}
+        <div
+          class="mainLine"
+          role="group"
+          aria-label="Main line"
+          onmouseenter={() => (hovered = 'main')}
+          onmouseleave={() => (hovered = null)}
+        >
+          <span class="eval">{formatScore(main.score)}</span>
+          <div class="best">
+            <span class="bestMove">Best <b>{formatLine(info.ply, main.san.slice(0, 1))}</b></span>
+            {#if main.san.length > 1}<span class="pv full">{@render moves(info.ply + 1, main.san.slice(1))}</span>{/if}
+          </div>
         </div>
-      </div>
-      <p class="foot">Sets the eval bar, graph, accuracy and move marks.</p>
-    {:else}
-      <p class="empty">{info ? 'Waiting for its line…' : 'No engine output'}</p>
-    {/if}
-  </section>
+        <p class="foot">Sets the eval bar, graph, accuracy and move marks.</p>
+      {:else}
+        <p class="empty">{info ? 'Waiting for its line…' : 'No engine output'}</p>
+      {/if}
+    </section>
+  {/if}
 
   {#if info?.lines.length}
     <section class="card" aria-labelledby="eng-lines">
@@ -84,8 +77,10 @@
         {/each}
       </ol>
     </section>
+  {:else if linesOnly}
+    <section class="card"><p class="empty">{info ? 'Waiting for its lines…' : 'No engine output'}</p></section>
   {/if}
-  {#if preview}<div class="preview"><Board position={preview} /></div>{/if}
+  {#if preview && !linesOnly}<div class="preview"><Board position={preview} /></div>{/if}
 </div>
 
 <style>
